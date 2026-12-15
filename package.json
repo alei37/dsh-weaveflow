@@ -1,6 +1,6 @@
 {
   "name": "dsh-weaveflow",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "license": "MIT",
   "description": "织流（WeaveFlow）——多会话协作工作流画布：在 DSH 右侧边栏把工作区里的 Markdown 协作流程实时映射成可拖拽、可审批、可让 AI 精准改局部的多画板画布。",
   "type": "module",

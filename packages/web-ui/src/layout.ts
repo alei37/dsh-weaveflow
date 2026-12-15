@@ -232,3 +232,84 @@ export function pointInRect(point: Point, rect: Rect): boolean {
 export function rectsOverlap(a: Rect, b: Rect): boolean {
   return a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y
 }
+
+
+/* ----------------------- readable viewport planning ---------------------- */
+
+export interface ViewportState {
+  x: number
+  y: number
+  zoom: number
+}
+
+/** Extra space kept clear at the top of the canvas for the overlay toolbars. */
+export const CANVAS_TOP_RESERVED = 96
+
+/** Fit-all zoom for a graph bounding box inside a canvas of the given size. */
+export function fitZoomFor(
+  bbox: { width: number; height: number },
+  container: { width: number; height: number },
+  padding = 0.16,
+): number {
+  if (!(bbox.width > 0) || !(bbox.height > 0) || !(container.width > 0) || !(container.height > 0)) return 1
+  const usableW = container.width * (1 - padding * 2)
+  const usableH = Math.max(60, container.height - CANVAS_TOP_RESERVED - 12) * (1 - padding)
+  return Math.min(1.05, usableW / bbox.width, usableH / bbox.height)
+}
+
+/**
+ * Compute a readable viewport focused on `target` (e.g. the first phase lane):
+ * fixed readable zoom, target centred horizontally when it fits, aligned to the
+ * top reserved band, and centred vertically when the whole target fits.
+ */
+export function focusViewportFor(
+  target: Rect,
+  container: { width: number; height: number },
+  options: { zoom?: number; topReserved?: number; padding?: number } = {},
+): ViewportState {
+  const zoom = options.zoom ?? 0.86
+  const topReserved = options.topReserved ?? CANVAS_TOP_RESERVED
+  const padding = options.padding ?? 16
+  const usableW = Math.max(120, container.width - padding * 2)
+  const usableH = Math.max(120, container.height - topReserved - padding)
+  const scaledW = target.width * zoom
+  const scaledH = target.height * zoom
+  const screenLeft = scaledW <= usableW ? padding + (usableW - scaledW) / 2 : padding
+  const screenTop = scaledH <= usableH ? topReserved + (usableH - scaledH) / 2 : topReserved
+  return {
+    x: Math.round(screenLeft - target.x * zoom),
+    y: Math.round(screenTop - target.y * zoom),
+    zoom,
+  }
+}
+
+/** Fit a bounding box into the usable canvas area (below HUD/phase navigator). */
+export function fitViewportFor(
+  bbox: Rect,
+  container: { width: number; height: number },
+  options: { padding?: number; topReserved?: number; maxZoom?: number } = {},
+): ViewportState {
+  const padding = options.padding ?? 0.16
+  const topReserved = options.topReserved ?? 0
+  const maxZoom = options.maxZoom ?? 1
+  const usableW = Math.max(120, container.width * (1 - padding * 2))
+  const regionH = Math.max(120, container.height - topReserved - 12)
+  const usableH = Math.max(80, regionH * (1 - padding))
+  const zoom = Math.min(maxZoom, usableW / Math.max(1, bbox.width), usableH / Math.max(1, bbox.height))
+  const screenLeft = container.width * padding + (usableW - bbox.width * zoom) / 2
+  const screenTop = topReserved + (regionH - bbox.height * zoom) / 2
+  return {
+    x: Math.round(screenLeft - bbox.x * zoom),
+    y: Math.round(screenTop - bbox.y * zoom),
+    zoom,
+  }
+}
+
+/** True when the saved viewport shows every node rectangle inside the canvas. */
+export function viewportFramesBox(saved: ViewportState, box: Rect, container: { width: number; height: number }, margin = 4): boolean {
+  const left = saved.x + box.x * saved.zoom
+  const top = saved.y + box.y * saved.zoom
+  const right = saved.x + (box.x + box.width) * saved.zoom
+  const bottom = saved.y + (box.y + box.height) * saved.zoom
+  return left >= -margin && top >= -margin && right <= container.width + margin && bottom <= container.height + margin
+}

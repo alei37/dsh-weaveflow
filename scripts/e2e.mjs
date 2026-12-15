@@ -835,6 +835,40 @@ async function phaseUi() {
       return file
     } catch { return null }
   }
+  const dispatchMouseClick = async (x, y, button = 'left') => {
+    await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y })
+    await page.send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button, clickCount: 1 })
+    await page.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button, clickCount: 1 })
+  }
+  const dispatchDrag = async (x, y, dx, dy) => {
+    await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y })
+    await page.send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 })
+    for (let i = 1; i <= 6; i++) {
+      await page.send('Input.dispatchMouseEvent', {
+        type: 'mouseMoved', x: x + (dx * i) / 6, y: y + (dy * i) / 6, button: 'left', buttons: 1,
+      })
+    }
+    await page.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: x + dx, y: y + dy, button: 'left', clickCount: 1 })
+  }
+  const pressEscape = async () => {
+    await page.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 })
+    await page.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 })
+  }
+  const findBlankPoint = async () => page.evaluate(`(() => {
+    const wrap = document.querySelector('.cc-flow-wrap')
+    if (!wrap) return null
+    const r = wrap.getBoundingClientRect()
+    const overlay = '.react-flow__node,.react-flow__edge,.cc-phase-nav,.cc-canvas-hud,.cc-canvas-hintbar,.cc-canvas-hints,.cc-rf-minimap,.cc-selection-bar,.cc-context-menu,.cc-connect-hint'
+    for (let fy = 0.2; fy < 0.92; fy += 0.06) {
+      for (let fx = 0.05; fx < 0.96; fx += 0.05) {
+        const x = r.x + r.width * fx
+        const y = r.y + r.height * fy
+        const el = document.elementFromPoint(x, y)
+        if (el && !el.closest(overlay) && el.closest('.react-flow__pane, .react-flow__background')) return { x, y }
+      }
+    }
+    return null
+  })()`)
 
   try {
     await page.setCookie({ name: cookie.name, value: cookie.value, url: server.baseUrl })
@@ -946,10 +980,48 @@ async function phaseUi() {
       return `node=${nodeId} title=${node.title}; .cc-card + ${rfNodes} .react-flow__node; md=${mdPath.replace(WORKSPACE + '/', '')}`
     })
 
-    await report.check('click node card → drawer opens with detail/tabs; closes cleanly', async () => {
-      const nodeId = await page.evaluate(`document.querySelector('.cc-card[data-node-id]')?.getAttribute('data-node-id')`)
-      assert(nodeId, 'no node card to click')
-      await page.evaluate(`(() => { const el = document.querySelector('.cc-card[data-node-id="${nodeId}"]'); el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window })) })()`)
+    await report.check('first-use hint bar + help panel: shown once, close persists, ? reopens', async () => {
+      const hintVisible = await page.waitFor(`!!document.querySelector('.cc-canvas-hintbar')`, 5000, 125, 'first-use hint bar').catch(() => false)
+      assert(hintVisible, 'first-use hint bar not shown on a fresh browser profile')
+      const hintText = await page.evaluate(`document.querySelector('.cc-canvas-hintbar')?.innerText?.replace(/\\s+/g, ' ').slice(0, 160) || ''`)
+      assert(/左键拖动|平移/.test(hintText) && /双击/.test(hintText), `hint bar text unexpected: ${hintText}`)
+      await page.evaluate(`document.querySelector('.cc-hud-help')?.click()`)
+      await page.waitFor(`!!document.querySelector('.cc-canvas-hints')`, 4000, 100, 'help panel')
+      const help = await page.evaluate(`document.querySelector('.cc-canvas-hints')?.innerText?.replace(/\\s+/g, ' ').slice(0, 240) || ''`)
+      assert(/左键拖动空白|平移画布/.test(help) && /Shift/.test(help), `help panel content unexpected: ${help}`)
+      await page.evaluate(`document.querySelector('.cc-hints-close')?.click()`)
+      await page.waitFor(`!document.querySelector('.cc-canvas-hints')`, 4000, 100, 'help panel closed')
+      const stored = await page.evaluate(`localStorage.getItem('dsh-weaveflow:canvas-hint')`)
+      assert(stored === '1', `hint dismissal was not persisted: ${stored}`)
+      const hintAfter = await page.evaluate(`!!document.querySelector('.cc-canvas-hintbar')`)
+      assert(!hintAfter, 'hint bar should stay dismissed after closing help')
+      return `hint bar shown once; help contains pan/Shift hints; dismissed -> localStorage=1`
+    })
+
+    let selectedNodeId = null
+    await report.check('single click node card selects it (no drawer); selection dock shows core actions', async () => {
+      selectedNodeId = await page.evaluate(`document.querySelector('.cc-card[data-node-id]')?.getAttribute('data-node-id')`)
+      assert(selectedNodeId, 'no node card to select')
+      await page.evaluate(`(() => { const el = document.querySelector('.cc-card[data-node-id="${selectedNodeId}"]'); el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window })) })()`)
+      await page.waitFor(`!!document.querySelector('.cc-selection-bar')`, 6000, 100, 'selection dock')
+      await sleep(450)
+      const info = await page.evaluate(`(() => ({
+        drawer: !!document.querySelector('aside.cc-drawer'),
+        selected: document.querySelectorAll('.react-flow__node.selected').length,
+        dock: document.querySelector('.cc-selection-bar')?.innerText?.replace(/\\s+/g, ' ').slice(0, 180) || '',
+        hintbar: !!document.querySelector('.cc-canvas-hintbar'),
+      }))()`)
+      assert(!info.drawer, 'single click must select, not open the drawer')
+      assert(info.selected >= 1, 'node was not selected by single click')
+      for (const word of ['让 AI 改', '连线', '详情']) assert(info.dock.includes(word), `selection dock missing "${word}": ${info.dock}`)
+      assert(!info.hintbar, 'hint bar should hide while the selection dock is open')
+      await screenshot('canvas-selected.png')
+      return `selected=${info.selected}; dock="${info.dock.slice(0, 110)}"; no drawer on single click`
+    })
+
+    await report.check('double-click card body → drawer opens with detail/tabs; closes cleanly', async () => {
+      assert(selectedNodeId, 'no node selected for double-click check')
+      await page.evaluate(`(() => { const el = document.querySelector('.cc-card[data-node-id="${selectedNodeId}"]'); el.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true, view: window })) })()`)
       await page.waitFor(`!!document.querySelector('aside.cc-drawer[role="dialog"]')`, 8000, 200, 'drawer open')
       const drawer = await page.waitFor(`(() => {
         const d = document.querySelector('aside.cc-drawer[role="dialog"]')
@@ -998,6 +1070,65 @@ async function phaseUi() {
       assert(redo.ok, 'redo button not found')
       await page.waitFor(`!!document.querySelector('.cc-card[data-node-id="${syncNodeId}"]')`, 8000, 150, 'node restored after redo')
       return `undo -> node hidden & absent from snapshot (rev ${afterUndo.rev}); redo -> card restored`
+    })
+
+    let gateNodeId = null
+    await report.check('toolbar "+ 新建" menu creates an approval gate at the viewport center', async () => {
+      const before = await getSnapshot(uiBoardId)
+      await page.evaluate(`document.querySelector('.cc-create-btn')?.click()`)
+      await page.waitFor(`!!document.querySelector('.cc-context-menu')`, 4000, 100, 'create menu')
+      const menuText = await page.evaluate(`document.querySelector('.cc-context-menu')?.innerText?.replace(/\\s+/g, ' ').slice(0, 160) || ''`)
+      assert(/新建步骤节点/.test(menuText) && /新建审批门/.test(menuText), `create menu unexpected: ${menuText}`)
+      const clicked = await page.evaluate(`(() => { const b = [...document.querySelectorAll('.cc-context-item')].find(x => (x.textContent || '').includes('新建审批门')); if (!b) return false; b.click(); return true })()`)
+      assert(clicked, '新建审批门 item not found in create menu')
+      await page.waitFor(`document.querySelectorAll('.cc-card[data-node-id]').length >= ${before.nodes.length + 1}`, 8000, 150, 'gate card rendered')
+      const after = await getSnapshot(uiBoardId)
+      const created = after.nodes.find(n => !before.nodes.some(x => x.id === n.id))
+      assert(created, 'new gate node not found in snapshot')
+      assert(created.kind === 'gate', `new node kind=${created.kind}`)
+      gateNodeId = created.id
+      return `gate=${created.id} title=${created.title}; menu="${menuText.slice(0, 90)}"`
+    })
+
+    await report.check('click-to-connect: dock 连线 → click target card adds an edge (and exits mode)', async () => {
+      assert(gateNodeId, 'no gate node to connect to')
+      assert(selectedNodeId, 'no source node to connect from')
+      await page.evaluate(`(() => { const el = document.querySelector('.cc-card[data-node-id="${selectedNodeId}"]'); el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window })) })()`)
+      await page.waitFor(`!!document.querySelector('.cc-selection-bar')`, 5000, 100, 'selection dock for connect')
+      const clicked = await page.evaluate(`(() => { const b = [...document.querySelectorAll('.cc-selection-bar button')].find(x => (x.textContent || '').includes('连线')); if (!b) return false; b.click(); return true })()`)
+      assert(clicked, '连线 button not found in selection dock')
+      await page.waitFor(`!!document.querySelector('.cc-connect-hint')`, 4000, 100, 'connect hint')
+      await page.evaluate(`(() => { const el = document.querySelector('.cc-card[data-node-id="${gateNodeId}"]'); el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window })) })()`)
+      const started = Date.now()
+      let edge = null
+      while (Date.now() - started < 6000 && !edge) {
+        const snap = await getSnapshot(uiBoardId)
+        edge = (snap.edges ?? []).find(e => e.from === selectedNodeId && e.to === gateNodeId) ?? null
+        if (!edge) await sleep(150)
+      }
+      assert(edge, `edge ${selectedNodeId}->${gateNodeId} was not created by click-to-connect`)
+      await page.waitFor(`!document.querySelector('.cc-connect-hint')`, 4000, 100, 'connect mode exited')
+      return `edge=${edge.id} ${selectedNodeId}->${gateNodeId}; connect hint cleared`
+    })
+
+    await report.check('manual canvas controls: left-drag pans, right-click opens create menu, Esc closes', async () => {
+      const point = await findBlankPoint()
+      assert(point, 'could not find a blank canvas point (all covered by nodes/overlays)')
+      const before = await page.evaluate(`document.querySelector('.react-flow__viewport')?.style.transform`)
+      await dispatchDrag(point.x, point.y, 96, 52)
+      await sleep(450)
+      const after = await page.evaluate(`document.querySelector('.react-flow__viewport')?.style.transform`)
+      assert(before !== after, `left-drag on blank did not pan the viewport (${before})`)
+      const point2 = await findBlankPoint()
+      assert(point2, 'could not find a blank canvas point after panning')
+      await dispatchMouseClick(point2.x, point2.y, 'right')
+      await page.waitFor(`!!document.querySelector('.cc-context-menu')`, 4000, 100, 'pane context menu')
+      const menuText = await page.evaluate(`document.querySelector('.cc-context-menu')?.innerText?.replace(/\\s+/g, ' ').slice(0, 180) || ''`)
+      assert(/新建步骤/.test(menuText) || /新建审批门/.test(menuText), `pane context menu unexpected: ${menuText}`)
+      await screenshot('canvas-context-menu.png')
+      await pressEscape()
+      await page.waitFor(`!document.querySelector('.cc-context-menu')`, 3000, 100, 'context menu closed by Esc')
+      return `pan ${before} -> ${after}; right-click menu="${menuText.slice(0, 80)}"; Esc closes`
     })
 
     await report.check('header button (non-blank session B): .cc-header-btn renders and opens canvas tab for on-screen session', async () => {

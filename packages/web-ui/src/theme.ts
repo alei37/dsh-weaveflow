@@ -27,47 +27,69 @@ export function useThemeMode(): ThemeMode {
 }
 
 export const STATUS_COLORS: Record<string, string> = {
-  pending: '#94a3b8',
-  ready: '#0ea5e9',
-  running: '#6366f1',
-  waiting_review: '#f59e0b',
-  blocked: '#f97316',
-  done: '#22c55e',
-  failed: '#ef4444',
+  pending: '#7f8a9f',
+  ready: '#52a8f2',
+  running: '#7d8df8',
+  waiting_review: '#e2a63f',
+  blocked: '#ef8a4a',
+  done: '#46b37e',
+  failed: '#ef5f68',
 }
 
 /** Marker / minimap colors that work on both themes. */
 export const EDGE_COLORS = {
-  normal: '#8b95a7',
-  conditional: '#8b5cf6',
-  loop_back: '#f59e0b',
-  broken: '#ef4444',
-  ghost: '#7c5cff',
+  normal: '#75819a',
+  conditional: '#a78bfa',
+  loop_back: '#e2a84b',
+  broken: '#ef5f68',
+  ghost: '#9b83ff',
 } as const
 
 export const KIND_COLORS: Record<string, string> = {
-  step: '#4f7cff',
-  gate: '#f59e0b',
-  group_ref: '#0ea5a4',
-  board_link: '#8b5cf6',
-  note: '#64748b',
-  reference: '#0891b2',
-  artifact: '#e05575',
+  step: '#6b9cff',
+  gate: '#e2a84b',
+  group_ref: '#4fb8b0',
+  board_link: '#a78bfa',
+  note: '#8b94a7',
+  reference: '#5aa9d6',
+  artifact: '#e07a99',
+}
+
+/**
+ * Calm, colour-blind-friendly accents derived deterministically from a group's
+ * horizontal order (01, 02, …). Used for phase lanes and the phase navigator.
+ */
+export const LANE_COLORS: readonly string[] = [
+  '#6b9cff',
+  '#5fb8cf',
+  '#6fbf8b',
+  '#d9a85a',
+  '#a48ef0',
+  '#e07a8b',
+  '#57b8b2',
+  '#e08f5b',
+  '#8f9bb3',
+  '#9aa7f0',
+]
+
+export function laneColor(index: number): string {
+  const n = LANE_COLORS.length
+  return LANE_COLORS[((index % n) + n) % n]!
 }
 
 export const CANVAS_THEME = {
   light: {
-    dots: '#d8dde7',
-    bg: '#f5f6f9',
+    dots: '#d7dde9',
+    bg: '#f3f5f9',
     minimapBg: '#ffffff',
-    minimapMask: 'rgba(238, 242, 248, 0.74)',
+    minimapMask: 'rgba(240, 243, 248, 0.72)',
     minimapStroke: '#d6dbe6',
   },
   dark: {
-    dots: '#2f333c',
-    bg: '#15161a',
-    minimapBg: '#1c1e23',
-    minimapMask: 'rgba(10, 11, 14, 0.62)',
-    minimapStroke: '#2a2d34',
+    dots: '#252b38',
+    bg: '#0d1016',
+    minimapBg: '#12151c',
+    minimapMask: 'rgba(8, 10, 14, 0.7)',
+    minimapStroke: '#252b38',
   },
 } as const

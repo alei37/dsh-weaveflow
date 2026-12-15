@@ -21,7 +21,7 @@ import {
   type FlowActions,
 } from '../../packages/web-ui/src/flow'
 import { classifyFileChange, diffLines, diffStats, visibleDiffRows } from '../../packages/web-ui/src/diff'
-import { boundingBox, computeSnap, padRect } from '../../packages/web-ui/src/layout'
+import { boundingBox, computeSnap, fitViewportFor, fitZoomFor, padRect, viewportFramesBox } from '../../packages/web-ui/src/layout'
 import {
   composeLocalReferenceText,
   expectedCapabilities,
@@ -320,6 +320,32 @@ describe('layout helpers', () => {
     ])
     expect(box).toEqual({ x: 0, y: 0, width: 200, height: 100 })
     expect(padRect(box!, { left: 10, top: 20, right: 10, bottom: 20 })).toEqual({ x: -10, y: -20, width: 220, height: 140 })
+  })
+
+  it('fits a large graph below the top HUD band without clipping it', () => {
+    const box = { x: 10, y: 20, width: 3300, height: 1300 }
+    const container = { width: 1960, height: 900 }
+    const zoomFit = fitZoomFor(box, container)
+    expect(zoomFit).toBeLessThan(0.68)
+    const vp = fitViewportFor(box, container, { padding: 0.16, topReserved: 96, maxZoom: 1 })
+    expect(vp.zoom).toBeCloseTo(zoomFit, 6)
+    // Entire graph is inside the canvas and its top is below the 96px HUD band.
+    const top = vp.y + box.y * vp.zoom
+    const left = vp.x + box.x * vp.zoom
+    const right = vp.x + (box.x + box.width) * vp.zoom
+    const bottom = vp.y + (box.y + box.height) * vp.zoom
+    expect(top).toBeGreaterThanOrEqual(96)
+    expect(left).toBeGreaterThanOrEqual(0)
+    expect(right).toBeLessThanOrEqual(container.width)
+    expect(bottom).toBeLessThanOrEqual(container.height)
+  })
+
+  it('honours a saved viewport only when it still frames the whole graph', () => {
+    const box = { x: 0, y: 0, width: 1000, height: 500 }
+    const container = { width: 1000, height: 700 }
+    expect(viewportFramesBox({ x: 0, y: 0, zoom: 0.8 }, box, container)).toBe(true)
+    expect(viewportFramesBox({ x: -500, y: 0, zoom: 1 }, box, container)).toBe(false)
+    expect(viewportFramesBox({ x: 0, y: 0, zoom: 0.4 }, box, container)).toBe(true)
   })
 })
 

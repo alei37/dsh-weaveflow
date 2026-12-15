@@ -18,7 +18,7 @@ export interface MarkdownProps {
   resolveAssetUrl?: (workspaceRelPath: string) => string
 }
 
-const INLINE_PATTERN = /`([^`\n]+)`|!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)|\[([^\]]+)\]\(([^)\s]+)\)|\*\*([^*]+)\*\*|__([^_]+)__|~~([^~]+)~~|\*([^*\n]+)\*|_([^_\n]+)_/g
+const INLINE_PATTERN_SOURCE = '`([^`\\n]+)`|!\\[([^\\]]*)\\]\\(([^)\\s]+)(?:\\s+"[^"]*")?\\)|\\[([^\\]]+)\\]\\(([^)\\s]+)\\)|\\*\\*([^*]+)\\*\\*|__([^_]+)__|~~([^~]+)~~|\\*([^*\\n]+)\\*|_([^_\\n]+)_'
 
 function isSafeUrl(url: string): boolean {
   const trimmed = url.trim()
@@ -34,9 +34,11 @@ function renderInline(text: string, props: MarkdownProps, depth = 0): React.Reac
   const nodes: React.ReactNode[] = []
   let last = 0
   let key = 0
-  INLINE_PATTERN.lastIndex = 0
+  // A per-call regex: recursive calls (bold/italic/link labels) must not reset
+  // the outer loop's lastIndex (that re-matched the same token forever).
+  const pattern = new RegExp(INLINE_PATTERN_SOURCE, 'g')
   let match: RegExpExecArray | null
-  while ((match = INLINE_PATTERN.exec(text)) !== null) {
+  while ((match = pattern.exec(text)) !== null) {
     if (match.index > last) nodes.push(text.slice(last, match.index))
     last = match.index + match[0].length
     const push = (node: React.ReactNode) => nodes.push(<React.Fragment key={`i${key++}`}>{node}</React.Fragment>)
@@ -286,13 +288,19 @@ function renderBlocks(source: string, props: MarkdownProps, depth = 0): React.Re
     while (i < lines.length) {
       const current = lines[i]!
       if (/^\s*$/.test(current)) break
-      if (/^\s*(```+|~~~+)/.test(current)) break
+      if (/^\s*(```+|~~~+)\s*([\w+-]*)\s*$/.test(current)) break
       if (/^(#{1,6})\s+/.test(current)) break
       if (/^\s*>\s?/.test(current)) break
       if (/^\s*(-{3,}|\*{3,}|_{3,})\s*$/.test(current)) break
       if (/^(\s*)([-*+]|\d+[.)])\s+/.test(current)) break
       if (current.includes('|') && i + 1 < lines.length && isTableSeparator(lines[i + 1]!)) break
       paraLines.push(current)
+      i++
+    }
+    if (paraLines.length === 0) {
+      // Safety valve: never spin on a line that broke the paragraph loop without
+      // being consumed by a block handler (e.g. a malformed fence opening).
+      paraLines.push(lines[i]!)
       i++
     }
     if (paraLines.length > 0) {

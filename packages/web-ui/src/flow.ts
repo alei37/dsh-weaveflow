@@ -102,6 +102,10 @@ export interface GroupNodeData extends Record<string, unknown> {
   frozen: boolean
   color: string | null
   memberCount: number
+  /** Members that reached status `done` (for lane progress labels). */
+  doneCount: number
+  /** Deterministic 0-based lane order (groups sorted by x, then id). */
+  laneIndex: number
   lens: Lens
   actions: FlowActions
 }
@@ -224,8 +228,15 @@ export function buildFlowElements(snapshot: BoardSnapshot, options: BuildFlowOpt
   for (const g of groups) groupMap.set(g.id, g)
   const nodeIds = new Set<string>(graphNodes.map((n) => n.id))
 
+  // Deterministic lane order: groups sorted by x, then id. Never written back.
+  const laneIndexById = new Map<string, number>()
+  ;[...groups]
+    .sort((a, b) => (a.x ?? 0) - (b.x ?? 0) || String(a.id).localeCompare(String(b.id)))
+    .forEach((group, index) => laneIndexById.set(group.id, index))
+
   // Resolve the group membership of every graph node (layout wins over summary).
   const memberCount = new Map<string, number>()
+  const doneCount = new Map<string, number>()
   const groupOf = new Map<string, string>()
   for (const g of graphNodes) {
     const ln = layoutNodes[g.id]
@@ -234,6 +245,7 @@ export function buildFlowElements(snapshot: BoardSnapshot, options: BuildFlowOpt
     if (gid && groupMap.has(gid)) {
       groupOf.set(g.id, gid)
       memberCount.set(gid, (memberCount.get(gid) ?? 0) + 1)
+      if (s?.status === 'done') doneCount.set(gid, (doneCount.get(gid) ?? 0) + 1)
     }
   }
 
@@ -253,6 +265,8 @@ export function buildFlowElements(snapshot: BoardSnapshot, options: BuildFlowOpt
       frozen: Boolean(group.frozen),
       color: group.color ?? null,
       memberCount: memberCount.get(group.id) ?? 0,
+      doneCount: doneCount.get(group.id) ?? 0,
+      laneIndex: laneIndexById.get(group.id) ?? 0,
       lens,
       actions,
     }
@@ -270,7 +284,7 @@ export function buildFlowElements(snapshot: BoardSnapshot, options: BuildFlowOpt
       deletable: false,
       selected: selectedNodeIds.has(groupRfId(group.id)),
       zIndex: -1,
-      className: 'cc-rf-group-node',
+      className: `cc-rf-group-node cc-lane-${(laneIndexById.get(group.id) ?? 0) % 10}`,
     })
   }
 

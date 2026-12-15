@@ -12,6 +12,17 @@ import { IconPencil, IconTrash } from './icons'
 import { EDGE_TYPE_LABELS, EDGE_TYPE_ORDER } from './refs'
 import { cn } from './util'
 
+/** Window event used by the canvas context menu / selection dock to start label editing. */
+export const EDIT_EDGE_EVENT = 'dsh-weaveflow:edit-edge'
+
+export function requestEdgeEdit(edgeId: string): void {
+  try {
+    window.dispatchEvent(new CustomEvent(EDIT_EDGE_EVENT, { detail: { edgeId } }))
+  } catch {
+    /* ignore */
+  }
+}
+
 function nextEdgeType(type: 'normal' | 'conditional' | 'loop_back'): 'normal' | 'conditional' | 'loop_back' {
   const index = EDGE_TYPE_ORDER.indexOf(type)
   return EDGE_TYPE_ORDER[(index + 1) % EDGE_TYPE_ORDER.length]!
@@ -33,9 +44,23 @@ export const CanvasEdge = memo(function CanvasEdge(props: EdgeProps) {
     }
   }, [editing])
 
+  const listenerEdgeId = data?.edgeId
+  const listenerLabel = data?.label
+  useEffect(() => {
+    if (!listenerEdgeId) return
+    const onEdit = (event: Event) => {
+      const detail = (event as CustomEvent<{ edgeId?: string } | undefined>).detail
+      if (!detail || detail.edgeId !== listenerEdgeId) return
+      setDraft(listenerLabel ?? '')
+      setEditing(true)
+    }
+    window.addEventListener(EDIT_EDGE_EVENT, onEdit)
+    return () => window.removeEventListener(EDIT_EDGE_EVENT, onEdit)
+  }, [listenerEdgeId, listenerLabel])
+
   if (!data) return null
   const { edgeId, edgeType, broken, ghost, actions } = data
-  const curvature = edgeType === 'loop_back' ? 0.55 : edgeType === 'conditional' ? 0.32 : 0.26
+  const curvature = edgeType === 'loop_back' ? 0.58 : edgeType === 'conditional' ? 0.34 : 0.28
   const [path, labelX, labelY] = getBezierPath({
     sourceX: props.sourceX,
     sourceY: props.sourceY,
@@ -78,7 +103,7 @@ export const CanvasEdge = memo(function CanvasEdge(props: EdgeProps) {
         }}
         interactionWidth={ghost ? 0 : 22}
       />
-      {showLabel || props.selected ? (
+      {showLabel || editing || props.selected ? (
         <EdgeLabelRenderer>
           <div
             className={cn(
@@ -88,8 +113,7 @@ export const CanvasEdge = memo(function CanvasEdge(props: EdgeProps) {
             )}
             style={{ transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY}px)` }}
           >
-            {showLabel ? (
-              editing ? (
+            {editing ? (
                 <input
                   ref={inputRef}
                   className="cc-edge-label-input nodrag nopan"
@@ -110,21 +134,20 @@ export const CanvasEdge = memo(function CanvasEdge(props: EdgeProps) {
                   placeholder="边标签"
                   aria-label="边标签"
                 />
-              ) : (
-                <div
-                  className={cn('cc-edge-label', `cc-edge-label-${edgeType}`, broken && 'cc-edge-label-broken')}
-                  onDoubleClick={(event) => {
-                    if (!interactive) return
-                    event.stopPropagation()
-                    event.preventDefault()
-                    setDraft(data.label ?? '')
-                    setEditing(true)
-                  }}
-                  title={interactive ? `${labelText}（双击编辑标签）` : labelText}
-                >
-                  {labelText}
-                </div>
-              )
+            ) : showLabel ? (
+              <div
+                className={cn('cc-edge-label', `cc-edge-label-${edgeType}`, broken && 'cc-edge-label-broken')}
+                onDoubleClick={(event) => {
+                  if (!interactive) return
+                  event.stopPropagation()
+                  event.preventDefault()
+                  setDraft(data.label ?? '')
+                  setEditing(true)
+                }}
+                title={interactive ? `${labelText}（双击编辑标签）` : labelText}
+              >
+                {labelText}
+              </div>
             ) : null}
             {props.selected && interactive ? (
               <div className="cc-edge-toolbar nodrag nopan" onMouseDown={(event) => event.stopPropagation()}>

@@ -1,6 +1,6 @@
 # dsh-weaveflow 端到端验收报告（DSH 0.3.0-rc.1）
 
-- 验收日期：2026-12-15（Asia/Shanghai）
+- 验收日期：2026-12-16（Asia/Shanghai，含 2026-12-15 首发验收后的画布 UX 改版复验）
 - 被测插件：`dsh-weaveflow`（织流）
 - DSH 版本：`0.3.0-rc.1`（Linux，Node 26，pnpm 12；安装路径见 `docs/dsh_03_api_probe.md` 占位符说明）
 - 运行环境：`dsh web --host 127.0.0.1 --port 3080 --no-open`（Web Profile）
@@ -8,7 +8,7 @@
 - 测试工作区：`<repo>/test-workspace`（专用临时工作区）
 - 测试会话：`session-e2e-weaveflow-0001`（A）、`session-e2e-weaveflow-0002`（B），测试结束归档（不删除）
 - 机器结果：`tests/e2e/last-run.json`（本地生成，不提交仓库）
-- 单测/集成/Web UI：`pnpm test` → **279 通过 / 279**（13 个测试文件，约 3s）
+- 单测/集成/Web UI：`pnpm test` → **284 通过 / 284**（14 个测试文件，约 3s）
 - core 行覆盖率：**85.43%**（3479/4072）；语句 80.35%、分支 70%、函数 88.88%（`pnpm test:coverage`，仅 `packages/core/src/**`）
 - 打包校验：`pnpm verify` → **46 项全部通过**
 
@@ -22,8 +22,8 @@
 | --- | --- |
 | 构建命令 | `pnpm install && pnpm build`（`prepare` 也会自动构建） |
 | Host bundle | `dist/host/index.js` 约 3.89 MiB（4,079,642 B，SHA-256 前缀 `3c7a6320086d4063`） |
-| Client bundle | `dist/client/client.js` 约 4.17 MiB（4,368,556 B，SHA-256 前缀 `9bbd3dd134e06a43`） |
-| 客户端 boot rev | `1435af5afe41`（`window.__DSH_BOOT__` 中 `dsh-weaveflow` 条目，`inject = [locale, ui-sidebar-right, …]`） |
+| Client bundle | `dist/client/client.js` 约 4.26 MiB（4,464,442 B，SHA-256 前缀 `f683928674d0086f`）；含画布 UX 改版 |
+| 客户端 boot rev | `bfe506f7a517`（`window.__DSH_BOOT__` 中 `dsh-weaveflow` 条目，`inject = [locale, ui-sidebar-right, …]`） |
 | 安装方式 | Profile `dependencies["dsh-weaveflow"] = "link:<repo>"`，`dsh.profile.bundles` 含 `dsh-weaveflow`；`node_modules/dsh-weaveflow` 为符号链接 |
 | Client 外部依赖 | 仅 `react` / `react/jsx-runtime` / `react-dom`；`@xyflow/react`、`elkjs`、`yaml` 已随包打捆 |
 | Host 外部依赖 | 不导入任何 `@deepseek-ai/*` 包；仅通过 Cordis `ctx` 访问 DSH 服务 |
@@ -36,13 +36,13 @@
 
 | 套件 | 结果 | 说明 |
 | --- | --- | --- |
-| `pnpm test`（vitest） | **279 / 279 通过**（13 文件） | core 235（store 34、permissions 54、tickets 43、codec 34、schema 19、layout 10、layout-check 19、canvas-export 14、layout-fallback 2、protocol 6）＋ integration 25（host-rpc 12、host-tools 13）＋ web-ui 19 |
+| `pnpm test`（vitest） | **284 / 284 通过**（14 文件） | core 235（store 34、permissions 54、tickets 43、codec 34、schema 19、layout 10、layout-check 19、canvas-export 14、layout-fallback 2、protocol 6）＋ integration 25（host-rpc 12、host-tools 13）＋ web-ui 24（ui-logic 21、markdown 3） |
 | `pnpm test:coverage` | 行 **85.43%** | v8；core 235 项测试 |
 | `pnpm verify` | **46 / 46 通过** | 清单/入口/Client 包装器/基线依赖/无 DSH 导入/无裸 crypto/Docs |
 | E2E `smoke` | **12 / 12 通过** | 服务鉴权、启动令牌换 Cookie、profile 安装、构建产物、Bundle 包装器、boot graph、插件路由存活 |
 | E2E `api` | **24 通过 / 0 失败 / 1 跳过** | 跳过项 = opt-in `--agent-flow`（真实模型回合） |
-| E2E `ui` | **11 / 11 通过** | 引导卡片、建板、节点/抽屉、SSE 同步、撤销/重做、会话 B 头部按钮、0 异常 |
-| 合计（`last-run.json`） | **47 通过 / 0 失败 / 1 跳过** | 见 `tests/e2e/last-run.json`（本地生成） |
+| E2E `ui` | **14 / 14 通过**（另 2 项归档清理） | 引导卡片、建板、节点、提示/帮助、单击选中、双击抽屉、SSE 同步、撤销/重做、+ 新建菜单、点击连线、平移/右键菜单、会话 B 头部按钮、0 异常 |
+| 合计（`last-run.json`） | **52 通过 / 0 失败 / 1 跳过** | 见 `tests/e2e/last-run.json`（本地生成） |
 
 ---
 
@@ -79,19 +79,24 @@
 
 | 验收点 | 实测证据 |
 | --- | --- |
-| 页面启动 & 插件挂载 | boot graph 含 `dsh-weaveflow`（rev `1435af5afe41`）；`style[data-dsh-weaveflow]` 存在；未捕获异常 0 |
+| 页面启动 & 插件挂载 | boot graph 含 `dsh-weaveflow`（rev `bfe506f7a517`）；`style[data-dsh-weaveflow]` 存在；未捕获异常 0 |
 | 空白会话入口 | 右侧栏引导卡片打开页签，页签标题 `织流画布`；连接状态「实时同步」 |
 | 建板 | UI 模态「新建画板 → 新建协作画板 → 创建画板」成功，活动页签刷新 |
 | 新建步骤 | 空状态「新建步骤」生成 `.cc-card`、1 个 React Flow 节点，并写入 `workflows/<id>/nodes/新步骤.md` |
-| 节点抽屉 | 点击卡片打开 `aside.cc-drawer[role=dialog]`，`aria-label="节点详情：新步骤"`；页签 `[内容, 产出图, 批注, 提议, 问题, 渲染, 原文, 编辑]`，可正常关闭 |
-| 跨客户端同步 | 另一客户端 `POST /patch` 新增节点，SSE → 浏览器渲染约 **506ms**，`.cc-conn-online` |
+| 单击选中 | 单击卡片只选中（`.react-flow__node.selected`=1），底部出现 `.cc-selection-bar`（含「让 AI 改 / 连线 / 详情 / 插入对话 / 冻结 / 删除」），不弹出抽屉 |
+| 双击抽屉 | 双击卡片主体打开 `aside.cc-drawer[role=dialog]`，`aria-label="节点详情：新步骤"`；页签 `[内容, 产出图, 批注, 提议, 问题, 渲染, 原文, 编辑]`，可正常关闭 |
+| 首次提示/帮助 | 新浏览器 profile 显示 `.cc-canvas-hintbar`；点 `?` 打开 `.cc-canvas-hints`（含左键拖动/平移、Shift 框选说明）；「知道了」关闭后 `localStorage['dsh-weaveflow:canvas-hint']='1'`，提示条不再出现 |
+| + 新建菜单 | 点击 `.cc-create-btn` 显示「新建步骤节点 / 新建审批门 / 新建便签 / 链接已有 .md」；创建审批门得到 `新审批门`（kind=gate）并落盘 |
+| 点击连线 | 选中节点 → 工具条「连线」→ 点目标节点，生成 `e_新步骤_新审批门`（新步骤→新审批门），连线提示自动退出 |
+| 手动平移/右键 | 左键拖动空白处后 `.react-flow__viewport` 由 `translate(15px, 48px)` 变到 `translate(111px, 100px)`；右键空白弹出「在画布此处新建…」菜单，Esc 关闭 |
+| 跨客户端同步 | 另一客户端 `POST /patch` 新增节点，SSE → 浏览器渲染约 **517ms**，`.cc-conn-online` |
 | UI 撤销/重做 | 撤销移除 API 节点（rev 5），重做恢复 |
 | 非空会话头部 | 会话 B 头部 `.cc-header-btn`（`aria-label="打开协作画布"`，文本「画布」，高 62px）点击打开画布页签；B 能看到 A 创建的画板，`sidebarOpen=true` |
 | 稳定性 | UI 全流程 0 未捕获异常、0 插件 console error；结束归档两个测试会话 |
 
 ### 3.3 截图
 
-E2E 运行会在 `tests/e2e/screenshots/` 生成三张截图（抽屉、节点同步、会话 B 头部按钮）。截图包含本地界面信息，**不提交仓库**。
+E2E 运行会在 `tests/e2e/screenshots/` 生成五张截图（选中态、抽屉、节点同步、右键菜单、会话 B 头部按钮；本地另有节点同步页）。截图包含本地界面信息，**不提交仓库**。
 
 ---
 

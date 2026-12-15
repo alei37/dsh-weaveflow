@@ -490,3 +490,22 @@ export function KindGlyph({ kind, size = 15 }: { kind: string; size?: number }) 
       return <IconStep size={size} />
   }
 }
+
+export function IconHelp(props: IconProps) {
+  return (
+    <Glyph {...props}>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M9.4 9.2a2.7 2.7 0 0 1 5.2.9c0 1.8-2.6 2.1-2.6 3.6" />
+      <circle cx="12" cy="17" r="0.9" fill="currentColor" stroke="none" />
+    </Glyph>
+  )
+}
+
+export function IconCrosshair(props: IconProps) {
+  return (
+    <Glyph {...props}>
+      <circle cx="12" cy="12" r="7" />
+      <path d="M12 2v4M12 18v4M2 12h4M18 12h4" />
+    </Glyph>
+  )
+}

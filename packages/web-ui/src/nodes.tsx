@@ -1,4 +1,4 @@
-/** Custom React Flow node components: cards, groups, stickies and ghost previews. */
+/** Custom React Flow node components: cards, phase lanes, sticky notes and ghost previews. */
 import React, { memo, useEffect, useRef, useState } from 'react'
 import {
   Handle,
@@ -102,6 +102,7 @@ export const CardNode = memo(function CardNode(props: NodeProps) {
         `cc-card-${kind}`,
         `cc-status-${status}`,
         `cc-lens-${lens}`,
+        cover && 'cc-card-has-cover',
         isMissing && 'cc-card-missing',
         isDegraded && 'cc-card-degraded',
         props.selected && 'cc-card-selected',
@@ -132,146 +133,150 @@ export const CardNode = memo(function CardNode(props: NodeProps) {
       <Handle type="source" position={Position.Right} id="out" className="cc-handle cc-handle-out" isConnectable={props.isConnectable} />
       <span className="cc-card-accent" aria-hidden="true" />
 
-      <div className="cc-card-head">
-        <span className={cn('cc-kind-icon', `cc-kind-${kind}`)} title={kindLabel(kind)}>
-          <KindGlyph kind={kind} size={14} />
-        </span>
-        {editing ? (
-          <input
-            ref={inputRef}
-            className="cc-card-title-input nodrag nopan"
-            value={draft}
-            onChange={(event) => setDraft(event.target.value)}
-            onBlur={commitEdit}
-            onKeyDown={(event) => {
-              event.stopPropagation()
-              if (event.key === 'Enter') {
-                event.preventDefault()
-                commitEdit()
-              } else if (event.key === 'Escape') {
-                event.preventDefault()
-                cancelEdit()
-              }
-            }}
-            onMouseDown={stop}
-            onDoubleClick={stop}
-            aria-label="节点标题"
-          />
-        ) : (
-          <span
-            className="cc-card-title"
-            title={`${node.title}（双击改名）`}
-            onDoubleClick={beginEdit}
-          >
-            {node.title || node.id}
-          </span>
-        )}
-        <span className="cc-status-pill" title={`状态：${statusLabel(status)}`}>
-          <span className="cc-status-dot" />
-          {statusLabel(status)}
-        </span>
-      </div>
-
-      <div className="cc-card-meta">
-        {data.ownerLabel ? (
-          <span className="cc-owner-badge" title={`负责：${node.owner_role ? `角色 ${node.owner_role}` : node.owner_session ?? ''}`}>
-            <IconUser size={11} />
-            {data.ownerLabel}
-          </span>
-        ) : null}
-        {gateMode ? <span className="cc-meta-chip cc-gate-mode">{gateMode}</span> : null}
-        {node.frozen ? (
-          <span className="cc-badge cc-badge-frozen" title={node.frozen_by ? `冻结来源：${node.frozen_by}` : '已冻结'}>
-            <IconLock size={11} />
-            冻结
-          </span>
-        ) : null}
-        {node.pending_proposals > 0 ? (
-          <span className="cc-badge cc-badge-proposal" title={`${node.pending_proposals} 条待审提议`}>
-            <IconProposals size={11} />
-            待审 {node.pending_proposals}
-          </span>
-        ) : null}
-        {showReviewLens && node.notes_count > 0 ? (
-          <span className="cc-badge cc-badge-notes" title={`${node.notes_count} 条批注`}>
-            <IconMessage size={11} />
-            {node.notes_count}
-          </span>
-        ) : null}
-        {showReviewLens && node.has_directives ? (
-          <span className="cc-badge cc-badge-directive" title="含人工指令">
-            <IconBell size={11} />
-            指令
-          </span>
-        ) : null}
-        {verdict ? (
-          <span className={cn('cc-badge', `cc-badge-verdict-${verdict}`)} title="最新评审结论">
-            {verdict === 'pass' ? <IconCheck size={11} /> : verdict === 'fail' ? <IconX size={11} /> : <IconMessage size={11} />}
-            {verdict === 'pass' ? '通过' : verdict === 'fail' ? '驳回' : '评审'}
-          </span>
-        ) : null}
-        {isMissing ? (
-          <span className="cc-badge cc-badge-danger" title="源文件缺失">
-            <IconAlert size={11} />
-            断链
-          </span>
-        ) : null}
-        {isDegraded && !isMissing ? (
-          <span className="cc-badge cc-badge-warn" title="解析降级">
-            <IconAlert size={11} />
-            降级
-          </span>
-        ) : null}
-      </div>
-
-      {node.summary ? <div className="cc-card-summary">{node.summary}</div> : null}
-
-      {kind === 'board_link' ? (
-        <button
-          type="button"
-          className="cc-board-progress nodrag nopan"
-          disabled={!node.target_board}
-          onClick={(event) => {
-            event.stopPropagation()
-            if (node.target_board) actions.switchBoard(node.target_board)
-          }}
-          title={node.target_board ? `打开子画板 ${node.target_board}` : '未配置目标画板'}
-        >
-          {link ? (
-            <>
-              <span className="cc-board-progress-text">
-                {link.missing ? '子画板缺失' : `${link.done}/${link.total} 完成`}
-                {link.paused ? ' · 已暂停' : ''}
-              </span>
-              <span className="cc-board-progress-track">
-                <span
-                  className="cc-board-progress-bar"
-                  style={{ width: `${link.total > 0 ? Math.min(100, Math.round((link.done / link.total) * 100)) : 0}%` }}
-                />
-              </span>
-            </>
-          ) : (
-            <span className="cc-board-progress-text">打开子画板 →</span>
-          )}
-        </button>
-      ) : null}
-
-      {cover ? (
-        <div className="cc-card-cover">
-          <SafeImage
-            src={assetUrlSafe(data, cover.path, cover.mtime)}
-            alt={cover.caption || '产出图'}
-            className="cc-card-cover-img"
-            fallbackLabel={cover.path}
-          />
-          {extraImages > 0 ? <span className="cc-cover-more">+{extraImages}</span> : null}
-          {cover.pinned ? (
-            <span className="cc-cover-pin" title="封面图">
-              <IconArtifact size={11} />
+      <div className="cc-card-inner">
+        <div className="cc-card-main">
+          <div className="cc-card-head">
+            <span className={cn('cc-kind-icon', `cc-kind-${kind}`)} title={kindLabel(kind)}>
+              <KindGlyph kind={kind} size={14} />
             </span>
+            {editing ? (
+              <input
+                ref={inputRef}
+                className="cc-card-title-input nodrag nopan"
+                value={draft}
+                onChange={(event) => setDraft(event.target.value)}
+                onBlur={commitEdit}
+                onKeyDown={(event) => {
+                  event.stopPropagation()
+                  if (event.key === 'Enter') {
+                    event.preventDefault()
+                    commitEdit()
+                  } else if (event.key === 'Escape') {
+                    event.preventDefault()
+                    cancelEdit()
+                  }
+                }}
+                onMouseDown={stop}
+                onDoubleClick={stop}
+                aria-label="节点标题"
+              />
+            ) : (
+              <span
+                className="cc-card-title"
+                title={`${node.title}（双击改名）`}
+                onDoubleClick={beginEdit}
+              >
+                {node.title || node.id}
+              </span>
+            )}
+            <span className="cc-status-pill" title={`状态：${statusLabel(status)}`}>
+              <span className="cc-status-dot" />
+              {statusLabel(status)}
+            </span>
+          </div>
+
+          <div className="cc-card-meta">
+            {data.ownerLabel ? (
+              <span className="cc-owner-badge" title={`负责：${node.owner_role ? `角色 ${node.owner_role}` : node.owner_session ?? ''}`}>
+                <IconUser size={11} />
+                {data.ownerLabel}
+              </span>
+            ) : null}
+            {gateMode ? <span className="cc-meta-chip cc-gate-mode">{gateMode}</span> : null}
+            {node.frozen ? (
+              <span className="cc-badge cc-badge-frozen" title={node.frozen_by ? `冻结来源：${node.frozen_by}` : '已冻结'}>
+                <IconLock size={11} />
+                冻结
+              </span>
+            ) : null}
+            {node.pending_proposals > 0 ? (
+              <span className="cc-badge cc-badge-proposal" title={`${node.pending_proposals} 条待审提议`}>
+                <IconProposals size={11} />
+                待审 {node.pending_proposals}
+              </span>
+            ) : null}
+            {showReviewLens && node.notes_count > 0 ? (
+              <span className="cc-badge cc-badge-notes" title={`${node.notes_count} 条批注`}>
+                <IconMessage size={11} />
+                {node.notes_count}
+              </span>
+            ) : null}
+            {showReviewLens && node.has_directives ? (
+              <span className="cc-badge cc-badge-directive" title="含人工指令">
+                <IconBell size={11} />
+                指令
+              </span>
+            ) : null}
+            {verdict ? (
+              <span className={cn('cc-badge', `cc-badge-verdict-${verdict}`)} title="最新评审结论">
+                {verdict === 'pass' ? <IconCheck size={11} /> : verdict === 'fail' ? <IconX size={11} /> : <IconMessage size={11} />}
+                {verdict === 'pass' ? '通过' : verdict === 'fail' ? '驳回' : '评审'}
+              </span>
+            ) : null}
+            {isMissing ? (
+              <span className="cc-badge cc-badge-danger" title="源文件缺失">
+                <IconAlert size={11} />
+                断链
+              </span>
+            ) : null}
+            {isDegraded && !isMissing ? (
+              <span className="cc-badge cc-badge-warn" title="解析降级">
+                <IconAlert size={11} />
+                降级
+              </span>
+            ) : null}
+          </div>
+
+          {node.summary ? <div className="cc-card-summary">{node.summary}</div> : null}
+
+          {kind === 'board_link' ? (
+            <button
+              type="button"
+              className="cc-board-progress nodrag nopan"
+              disabled={!node.target_board}
+              onClick={(event) => {
+                event.stopPropagation()
+                if (node.target_board) actions.switchBoard(node.target_board)
+              }}
+              title={node.target_board ? `打开子画板 ${node.target_board}` : '未配置目标画板'}
+            >
+              {link ? (
+                <>
+                  <span className="cc-board-progress-text">
+                    {link.missing ? '子画板缺失' : `${link.done}/${link.total} 完成`}
+                    {link.paused ? ' · 已暂停' : ''}
+                  </span>
+                  <span className="cc-board-progress-track">
+                    <span
+                      className="cc-board-progress-bar"
+                      style={{ width: `${link.total > 0 ? Math.min(100, Math.round((link.done / link.total) * 100)) : 0}%` }}
+                    />
+                  </span>
+                </>
+              ) : (
+                <span className="cc-board-progress-text">打开子画板 →</span>
+              )}
+            </button>
           ) : null}
         </div>
-      ) : null}
+
+        {cover ? (
+          <div className="cc-card-cover">
+            <SafeImage
+              src={assetUrlSafe(data, cover.path, cover.mtime)}
+              alt={cover.caption || '产出图'}
+              className="cc-card-cover-img"
+              fallbackLabel={cover.path}
+            />
+            {extraImages > 0 ? <span className="cc-cover-more">+{extraImages}</span> : null}
+            {cover.pinned ? (
+              <span className="cc-cover-pin" title="封面图">
+                <IconArtifact size={11} />
+              </span>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
 
       {isMissing ? (
         <div className="cc-card-warning cc-warning-missing">
@@ -288,6 +293,10 @@ export const CardNode = memo(function CardNode(props: NodeProps) {
           </span>
         </div>
       ) : null}
+
+      <span className="cc-card-open-hint" aria-hidden="true">
+        双击查看详情
+      </span>
     </div>
   )
 })
@@ -298,7 +307,7 @@ function assetUrlSafe(data: CardNodeData, path: string, mtime?: number | null): 
   return assetUrl(data.workspaceKey, path, mtime)
 }
 
-/* -------------------------------- Group -------------------------------- */
+/* ------------------------------ Group lane ------------------------------ */
 
 export const GroupNode = memo(function GroupNode(props: NodeProps) {
   const data = props.data as unknown as GroupNodeData
@@ -324,16 +333,20 @@ export const GroupNode = memo(function GroupNode(props: NodeProps) {
     else setDraft(data.label)
   }
 
+  const lane = ((data.laneIndex ?? 0) % 10 + 10) % 10
+
   return (
     <div
       className={cn(
         'cc-group',
+        `cc-lane-${lane}`,
         data.collapsed && 'cc-group-collapsed',
         data.frozen && 'cc-group-frozen',
         data.lens === 'owner' && 'cc-lens-owner',
         props.selected && 'cc-group-selected',
       )}
-      style={{ '--cc-group-color': data.color || 'var(--cc-accent)' } as React.CSSProperties}
+      style={data.color ? ({ '--cc-group-color': data.color } as React.CSSProperties) : undefined}
+      data-group-id={data.groupId}
     >
       <NodeResizer
         isVisible={Boolean(props.selected) && !data.collapsed}
@@ -360,6 +373,10 @@ export const GroupNode = memo(function GroupNode(props: NodeProps) {
         >
           {data.collapsed ? <IconChevronRight size={14} /> : <IconChevronDown size={14} />}
         </button>
+        <span className="cc-group-dot" aria-hidden="true" />
+        <span className="cc-group-index" aria-hidden="true">
+          {String((data.laneIndex ?? 0) + 1).padStart(2, '0')}
+        </span>
         {editing ? (
           <input
             ref={inputRef}
@@ -395,7 +412,9 @@ export const GroupNode = memo(function GroupNode(props: NodeProps) {
             {data.label}
           </span>
         )}
-        <span className="cc-group-count">{data.memberCount} 个节点</span>
+        <span className="cc-group-count" title={`${data.memberCount} 个节点，${data.doneCount ?? 0} 个已完成`}>
+          {data.doneCount ?? 0}/{data.memberCount}
+        </span>
         {data.frozen ? (
           <span className="cc-group-frozen-tag">
             <IconLock size={11} />
@@ -404,7 +423,9 @@ export const GroupNode = memo(function GroupNode(props: NodeProps) {
         ) : null}
       </div>
       {data.collapsed ? (
-        <div className="cc-group-collapsed-hint">分组已折叠 · {data.memberCount} 个节点</div>
+        <div className="cc-group-collapsed-hint">
+          已折叠 · {data.memberCount} 个节点（{data.doneCount ?? 0} 完成）
+        </div>
       ) : null}
     </div>
   )
@@ -440,8 +461,8 @@ export const StickyNode = memo(function StickyNode(props: NodeProps) {
 
   return (
     <div
-      className={cn('cc-sticky', props.selected && 'cc-sticky-selected')}
-      style={data.color ? ({ '--cc-sticky-bg': data.color } as React.CSSProperties) : undefined}
+      className={cn('cc-sticky', !data.text && 'cc-sticky-empty', props.selected && 'cc-sticky-selected')}
+      style={data.color ? ({ '--cc-sticky-tint': data.color } as React.CSSProperties) : undefined}
     >
       <NodeResizer
         isVisible={Boolean(props.selected)}
@@ -455,6 +476,7 @@ export const StickyNode = memo(function StickyNode(props: NodeProps) {
           actions.endInteraction()
         }}
       />
+      <span className="cc-sticky-bar" aria-hidden="true" />
       {editing ? (
         <textarea
           ref={textRef}
