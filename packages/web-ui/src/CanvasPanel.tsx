@@ -1,0 +1,945 @@
+/**
+ * Panel orchestrator: board tabs, toolbar (lens / thumbnails / pause / undo /
+ * redo / refresh / proposals badge), banners, canvas + drawer + sheets, modals,
+ * toasts, keyboard shortcuts, and the CanvasPanelApi implementation.
+ */
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  type BoardListing,
+  type BoardSnapshot,
+  type CanvasOp,
+  type NodeSummary,
+  type ReferenceSpec,
+} from '@dsh-weaveflow/core/protocol'
+import { NodeDrawer } from './NodeDrawer'
+import { AssignPopover } from './AssignPopover'
+import { ProposalsPanel, PreviewReview } from './ProposalsPanel'
+import { CreateBoardModal, RenameBoardModal, FilePickerModal, type PickedFile } from './Modals'
+import {
+  ConfirmDialog,
+  EmptyState,
+  ErrorBoundary,
+  Spinner,
+  Toasts,
+  hasOpenModal,
+  type ConfirmRequest,
+} from './ui'
+import {
+  CanvasIcon,
+  IconAlert,
+  IconAt,
+  IconEye,
+  IconEyeOff,
+  IconInfo,
+  IconMessage,
+  IconMore,
+  IconPause,
+  IconPencil,
+  IconPin,
+  IconPlay,
+  IconPlus,
+  IconProposals,
+  IconRefresh,
+  IconRedo,
+  IconTrash,
+  IconUndo,
+  IconUser,
+} from './icons'
+import { attachStore, useCanvasStore, type Lens } from './store'
+import { composeLocalReferenceText } from './refs'
+import { insertIntoComposer, openSessionInHost } from './dsh'
+import { arrangeNodesWithElk, boundingBox } from './layout'
+import {
+  CARD_DEFAULT_HEIGHT,
+  CARD_DEFAULT_WIDTH,
+  GATE_DEFAULT_HEIGHT,
+  STICKY_DEFAULT_HEIGHT,
+  STICKY_DEFAULT_WIDTH,
+  defaultCardHeight,
+} from './flow'
+import { pushToast, type ToastKind } from './toast'
+import { basename, cn, copyText, isEditableTarget } from './util'
+import { shortId } from './ids'
+import type { CanvasPanelApi, ProposalsTab } from './types'
+import type { CanvasStore } from './store'
+
+// The canvas (React Flow + ELK) is loaded on demand so the tab and header button
+// stay light and module-scope initialization of the graph library is deferred.
+const LazyCanvasBoard = React.lazy(() =>
+  import('./CanvasBoard').then((module) => ({ default: module.CanvasBoard })),
+)
+
+export interface CanvasPanelProps {
+  sessionId: string
+  boardId?: string | null
+}
+
+const LENS_OPTIONS: Array<{ id: Lens; label: string; icon: React.ReactNode; title: string }> = [
+  { id: 'status', label: '状态', icon: <IconInfo size={13} />, title: '按节点状态着色' },
+  { id: 'owner', label: '负责人', icon: <IconUser size={13} />, title: '按负责人着色' },
+  { id: 'review', label: '评审', icon: <IconMessage size={13} />, title: '突出评审结论、批注与告警' },
+]
+
+interface LinkPickerState {
+  pos: { x: number; y: number }
+  files: PickedFile[] | null
+  loading: boolean
+  error: string | null
+}
+
+function loadLinkPickerFiles(
+  store: CanvasStore,
+  setPicker: React.Dispatch<React.SetStateAction<LinkPickerState | null>>,
+): void {
+  setPicker((prev) => (prev ? { ...prev, loading: true, error: null } : prev))
+  store
+    .scanFiles()
+    .then((files) => {
+      setPicker((prev) => (prev ? { ...prev, files, loading: false, error: null } : prev))
+    })
+    .catch((error) => {
+      setPicker((prev) =>
+        prev ? { ...prev, loading: false, error: error instanceof Error ? error.message : '扫描工作区文件失败' } : prev,
+      )
+    })
+}
+
+export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
+  const { store, state } = useCanvasStore(sessionId, boardId ?? undefined)
+  const snap = state.snapshot
+
+  useEffect(() => attachStore(store, sessionId, boardId ?? undefined), [store, sessionId, boardId])
+
+  const snapRef = useRef<BoardSnapshot | null>(snap)
+  snapRef.current = snap
+  const stateRef = useRef(state)
+  stateRef.current = state
+
+  const [drawerNodeId, setDrawerNodeId] = useState<string | null>(null)
+  const [assignState, setAssignState] = useState<{
+    refs: ReferenceSpec[]
+    title?: string
+    instruction?: string
+    targetNodeId?: string
+  } | null>(null)
+  const [proposalsOpen, setProposalsOpen] = useState<{ tab: ProposalsTab } | null>(null)
+  const [ghostPreviewId, setGhostPreviewId] = useState<string | null>(null)
+  const [previewSheet, setPreviewSheet] = useState<{ previewId: string } | null>(null)
+  const [confirmRequest, setConfirmRequest] = useState<ConfirmRequest | null>(null)
+  const [createOpen, setCreateOpen] = useState(false)
+  const [renameBoardId, setRenameBoardId] = useState<string | null>(null)
+  const [linkPicker, setLinkPicker] = useState<LinkPickerState | null>(null)
+  const [boardMenuId, setBoardMenuId] = useState<string | null>(null)
+  const [recoveredDismissed, setRecoveredDismissed] = useState(false)
+
+  /* ------------------------------ board list --------------------------- */
+
+  const boards = useMemo<BoardListing[]>(() => {
+    const list = Array.isArray(state.boards) ? [...state.boards] : []
+    return list.sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)))
+  }, [state.boards])
+
+  const activeBoardId = state.activeBoardId ?? snap?.board.id ?? null
+  const renameTarget = renameBoardId ? state.boards.find((board) => board.id === renameBoardId) ?? null : null
+
+  /* ------------------------------- overlays ---------------------------- */
+
+  useEffect(() => {
+    setDrawerNodeId(null)
+    setProposalsOpen(null)
+    setPreviewSheet(null)
+    setGhostPreviewId(null)
+    setAssignState(null)
+    setBoardMenuId(null)
+    setRecoveredDismissed(false)
+  }, [state.activeBoardId])
+
+  useEffect(() => {
+    if (!ghostPreviewId) return
+    const preview = snap ? (snap.previews ?? []).find((item) => item.id === ghostPreviewId) : null
+    if (!preview || preview.status !== 'pending') setGhostPreviewId(null)
+  }, [snap, ghostPreviewId])
+
+  const ghostPreview = useMemo(() => {
+    if (!snap || !ghostPreviewId) return null
+    return (snap.previews ?? []).find((item) => item.id === ghostPreviewId && item.status === 'pending') ?? null
+  }, [snap, ghostPreviewId])
+
+  // When the active board disappears (deleted), pick another board.
+  useEffect(() => {
+    if (state.phase === 'ready' && !state.activeBoardId && !state.snapshot && state.boards.length > 0) {
+      const next = state.boards.find((board) => !board.archived) ?? state.boards[0]
+      if (next) void store.selectBoard(next.id)
+    }
+  }, [state.phase, state.activeBoardId, state.snapshot, state.boards, store])
+
+  /* ---------------------------- panel API ------------------------------ */
+
+  const openLinkPicker = useCallback(
+    (pos: { x: number; y: number }) => {
+      setLinkPicker({ pos, files: null, loading: true, error: null })
+      loadLinkPickerFiles(store, setLinkPicker)
+    },
+    [store],
+  )
+
+  const runArrange = useCallback(
+    async (ids: string[], direction: 'RIGHT' | 'DOWN'): Promise<void> => {
+      const snapshot = snapRef.current
+      if (!snapshot) return
+      const unique = Array.from(new Set(ids)).filter((id) => snapshot.nodes.some((node) => node.id === id))
+      if (unique.length < 2) {
+        pushToast('至少选择两个节点再排布', 'info')
+        return
+      }
+      const layoutNodes = snapshot.layout.nodes ?? {}
+      const summaryMap = new Map(snapshot.nodes.map((node) => [node.id, node]))
+      const showThumbs = stateRef.current.showThumbs
+      const nodesForElk = unique.map((id) => {
+        const summary = summaryMap.get(id)!
+        const layout = layoutNodes[id]
+        return {
+          id,
+          width: layout?.width ?? CARD_DEFAULT_WIDTH,
+          height: layout?.height ?? defaultCardHeight(summary.kind, summary, showThumbs),
+        }
+      })
+      const idSet = new Set(unique)
+      const edgesForElk = (snapshot.edges ?? [])
+        .filter((edge) => idSet.has(edge.from) && idSet.has(edge.to))
+        .map((edge) => ({ from: edge.from, to: edge.to }))
+      const origin = boundingBox(
+        nodesForElk.map((node) => {
+          const layout = layoutNodes[node.id]
+          return { x: layout?.x ?? 0, y: layout?.y ?? 0, width: node.width, height: node.height }
+        }),
+      )
+      if (!origin) return
+      try {
+        const positions = await arrangeNodesWithElk(nodesForElk, edgesForElk, direction)
+        let minX = Infinity
+        let minY = Infinity
+        for (const node of nodesForElk) {
+          const point = positions[node.id]
+          if (point) {
+            minX = Math.min(minX, point.x)
+            minY = Math.min(minY, point.y)
+          }
+        }
+        if (!Number.isFinite(minX) || !Number.isFinite(minY)) return
+        const ops: CanvasOp[] = [
+          {
+            op: 'set_layout',
+            nodes: nodesForElk.map((node) => ({
+              id: node.id,
+              x: Math.round(origin.x + ((positions[node.id]?.x ?? minX) - minX)),
+              y: Math.round(origin.y + ((positions[node.id]?.y ?? minY) - minY)),
+              width: Math.round(node.width),
+              height: Math.round(node.height),
+            })),
+          },
+        ]
+        await store.patch(ops, { successToast: '已排布所选节点（可 Ctrl+Z 撤销）' })
+      } catch (error) {
+        pushToast(`自动排布失败：${error instanceof Error ? error.message : String(error)}`, 'error')
+      }
+    },
+    [store],
+  )
+
+  const panelApi = useMemo<CanvasPanelApi>(() => {
+    const toast = (text: string, kind?: ToastKind) => pushToast(text, kind ?? 'info')
+    return {
+      openDrawer: (nodeId) => setDrawerNodeId(nodeId),
+      closeDrawer: () => setDrawerNodeId(null),
+      closeDrawerFor: (ids) => setDrawerNodeId((prev) => (prev && ids.includes(prev) ? null : prev)),
+      openAssign: (refs, options) => {
+        setAssignState({
+          refs,
+          title: options?.title,
+          instruction: options?.instruction,
+          targetNodeId: options?.targetNodeId,
+        })
+      },
+      insertReference: (refs) => {
+        const snapshot = snapRef.current
+        const text = composeLocalReferenceText(refs, snapshot)
+        if (!text) return
+        const outcome = insertIntoComposer(sessionId, text)
+        if (outcome === 'inserted') {
+          toast('引用已插入当前对话输入框', 'success')
+        } else {
+          void copyText(text).then((copied) => {
+            toast(copied ? '无法自动填入输入框，引用已复制到剪贴板' : `引用令牌：${text}`, copied ? 'warning' : 'info')
+          })
+        }
+      },
+      confirm: (request) => setConfirmRequest(request),
+      openProposals: (tab) => setProposalsOpen({ tab: tab ?? 'proposals' }),
+      openPreviewReview: (previewId) => {
+        const snapshot = snapRef.current
+        const preview = snapshot ? (snapshot.previews ?? []).find((item) => item.id === previewId) : null
+        setProposalsOpen(null)
+        if (preview && preview.status === 'pending') setGhostPreviewId(previewId)
+        setPreviewSheet({ previewId })
+      },
+      openSession: (targetSessionId) => {
+        const ok = openSessionInHost(targetSessionId)
+        if (!ok) toast('无法打开会话：宿主界面接口不可用', 'warning')
+      },
+      switchBoard: (targetBoardId) => {
+        if (!targetBoardId) return
+        setDrawerNodeId(null)
+        setProposalsOpen(null)
+        setPreviewSheet(null)
+        setGhostPreviewId(null)
+        void store.selectBoard(targetBoardId)
+      },
+      createStepAt: (pos, kind) => {
+        const title = kind === 'gate' ? '新审批门' : '新步骤'
+        const body =
+          kind === 'gate'
+            ? '## 审批说明\n\n请确认上游产出满足要求后通过或驳回。\n'
+            : '## 说明\n\n在这里记录这一步的目标、做法与产出。\n'
+        const height = kind === 'gate' ? GATE_DEFAULT_HEIGHT : CARD_DEFAULT_HEIGHT
+        void store.patch(
+          [
+            {
+              op: 'add_node',
+              node: { kind, title, status: 'pending', body },
+              layout: { x: Math.round(pos.x), y: Math.round(pos.y), width: CARD_DEFAULT_WIDTH, height },
+            },
+          ],
+          { successToast: kind === 'gate' ? '审批门已创建' : '步骤已创建' },
+        )
+      },
+      createStickyAt: (pos) => {
+        void store.patch(
+          [
+            {
+              op: 'add_sticky',
+              note: {
+                text: '',
+                x: Math.round(pos.x),
+                y: Math.round(pos.y),
+                width: STICKY_DEFAULT_WIDTH,
+                height: STICKY_DEFAULT_HEIGHT,
+              },
+            },
+          ],
+          { successToast: '便签已创建（双击编辑文字）' },
+        )
+      },
+      linkFileAt: (pos) => openLinkPicker(pos),
+      arrangeSelection: (nodeIds, direction) => {
+        void runArrange(nodeIds, direction)
+      },
+      toast,
+      refresh: () => {
+        void store.refreshContext()
+        void store.refreshSnapshot()
+      },
+    }
+  }, [store, sessionId, openLinkPicker, runArrange])
+
+  /* ----------------------------- keyboard ------------------------------ */
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        if (hasOpenModal()) return
+        if (boardMenuId) {
+          setBoardMenuId(null)
+          return
+        }
+        if (drawerNodeId) {
+          event.preventDefault()
+          setDrawerNodeId(null)
+        }
+        return
+      }
+      if (event.defaultPrevented || isEditableTarget(event.target)) return
+      const mod = event.metaKey || event.ctrlKey
+      if (!mod) return
+      const key = event.key.toLowerCase()
+      if (key === 'z') {
+        if (hasOpenModal()) return
+        event.preventDefault()
+        void store.undoRedo(event.shiftKey ? 'redo' : 'undo')
+      } else if (key === 'y') {
+        if (hasOpenModal()) return
+        event.preventDefault()
+        void store.undoRedo('redo')
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [store, boardMenuId, drawerNodeId])
+
+  /* ------------------------ board menu click-away ----------------------- */
+
+  useEffect(() => {
+    if (!boardMenuId) return
+    const onDown = (event: MouseEvent) => {
+      const target = event.target as Element | null
+      if (target && typeof target.closest === 'function' && target.closest('.cc-boardtab-menu')) return
+      setBoardMenuId(null)
+    }
+    document.addEventListener('mousedown', onDown, true)
+    return () => document.removeEventListener('mousedown', onDown, true)
+  }, [boardMenuId])
+
+  /* ------------------------------- helpers ----------------------------- */
+
+  const openCreate = () => setCreateOpen(true)
+  const retryAll = () => {
+    void store.refreshContext()
+    void store.refreshSnapshot()
+  }
+
+  const togglePaused = () => {
+    const current = snapRef.current
+    if (!current) return
+    const paused = !current.paused
+    void store.patch([{ op: 'set_paused', paused }], {
+      successToast: paused ? '已暂停自动流转' : '已恢复自动流转',
+    })
+  }
+
+  const resumePaused = () => {
+    void store.patch([{ op: 'set_paused', paused: false }], { successToast: '已恢复自动流转' })
+  }
+
+  const togglePin = (board: BoardListing) => {
+    setBoardMenuId(null)
+    void store.updateBoardMeta(board.id, { pinned: !board.pinned })
+  }
+
+  const toggleArchive = (board: BoardListing) => {
+    setBoardMenuId(null)
+    void store.updateBoardMeta(board.id, { archived: !board.archived })
+  }
+
+  const askDeleteBoard = (board: BoardListing) => {
+    setBoardMenuId(null)
+    panelApi.confirm({
+      title: `删除画板「${board.title || board.id}」？`,
+      message: '将删除画板文件及其拓扑/布局记录；节点引用的 Markdown 文件不会被删除。',
+      confirmLabel: '删除画板',
+      danger: true,
+      run: async () => {
+        await store.deleteBoard(board.id)
+      },
+    })
+  }
+
+  const pickLinkedFile = (paths: string[]) => {
+    const picker = linkPicker
+    const path = paths[0]
+    setLinkPicker(null)
+    if (!picker || !path) return
+    const title = basename(path).replace(/\.md$/i, '') || '新节点'
+    const ops: CanvasOp[] = [
+      {
+        op: 'add_node',
+        node: { kind: 'step', title, source: path, status: 'pending' },
+        layout: {
+          x: Math.round(picker.pos.x),
+          y: Math.round(picker.pos.y),
+          width: CARD_DEFAULT_WIDTH,
+          height: CARD_DEFAULT_HEIGHT,
+        },
+      },
+    ]
+    void store.patch(ops, { successToast: '已把文件链接为节点' })
+  }
+
+  /* ------------------------------ derived ------------------------------ */
+
+  const pendingProposalCount = snap
+    ? (snap.proposals ?? []).filter((proposal) => proposal.board_id === snap.board.id && proposal.status === 'pending').length
+    : 0
+  const pendingPreviewCount = snap
+    ? (snap.previews ?? []).filter((preview) => preview.board_id === snap.board.id && preview.status === 'pending').length
+    : 0
+  const alertCount = snap ? (snap.alerts ?? []).length : 0
+  const pendingTotal = pendingProposalCount + pendingPreviewCount + alertCount
+  const defaultProposalsTab: ProposalsTab =
+    pendingProposalCount > 0 ? 'proposals' : pendingPreviewCount > 0 ? 'previews' : alertCount > 0 ? 'alerts' : 'proposals'
+  const connectionLabel =
+    state.connection === 'online'
+      ? '实时同步'
+      : state.connection === 'connecting'
+        ? '连接中…'
+        : state.connection === 'reconnecting'
+          ? '重连中…'
+          : '离线'
+
+  const banners: React.ReactNode[] = []
+  if (snap) {
+    if (snap.graph_error) {
+      banners.push(
+        <div className="cc-banner cc-banner-warn" key="graph-error" role="status">
+          <IconAlert size={14} />
+          <span>BOARD.md 拓扑解析失败：{snap.graph_error.message}。当前仅显示磁盘上的节点，修复后会自动恢复。</span>
+          <button type="button" className="cc-btn cc-btn-sm" onClick={retryAll}>
+            重新加载
+          </button>
+        </div>,
+      )
+    }
+    if (snap.layout_recovered && !recoveredDismissed) {
+      banners.push(
+        <div className="cc-banner cc-banner-info" key="layout-recovered" role="status">
+          <IconInfo size={14} />
+          <span>layout.json 曾损坏，已自动恢复默认布局（原文件已备份）。</span>
+          <button type="button" className="cc-btn cc-btn-sm cc-btn-ghost" onClick={() => setRecoveredDismissed(true)}>
+            知道了
+          </button>
+        </div>,
+      )
+    }
+    if (snap.paused) {
+      banners.push(
+        <div className="cc-banner cc-banner-info" key="paused" role="status">
+          <IconPause size={14} />
+          <span>画板已暂停自动流转：AI 仍可读取，但不会自动推进下一步。</span>
+          <button type="button" className="cc-btn cc-btn-sm" onClick={resumePaused}>
+            恢复流转
+          </button>
+        </div>,
+      )
+    }
+    if (alertCount > 0) {
+      const firstAlert = (snap.alerts ?? [])[0]!
+      banners.push(
+        <div className="cc-banner cc-banner-warn" key="alerts" role="status">
+          <IconAlert size={14} />
+          <span>
+            {alertCount} 条告警待处理：{firstAlert.message}
+          </span>
+          <button type="button" className="cc-btn cc-btn-sm" onClick={() => panelApi.openProposals('alerts')}>
+            查看告警
+          </button>
+        </div>,
+      )
+    }
+    if (ghostPreview) {
+      banners.push(
+        <div className="cc-banner cc-banner-ghost" key="ghost" role="status">
+          <IconEye size={14} />
+          <span>正在预览变更{ghostPreview.description ? `「${ghostPreview.description}」` : ''}：紫色虚线为应用后的画板。</span>
+          <button type="button" className="cc-btn cc-btn-sm cc-btn-primary" onClick={() => setPreviewSheet({ previewId: ghostPreview.id })}>
+            查看差异并决定
+          </button>
+          <button type="button" className="cc-btn cc-btn-sm" onClick={() => setGhostPreviewId(null)}>
+            退出预览
+          </button>
+        </div>,
+      )
+    }
+  }
+
+  /* ------------------------------ states ------------------------------- */
+
+  const renderBoardState = () => {
+    if (state.phase === 'error') {
+      return (
+        <div className="cc-state">
+          <EmptyState
+            icon={<IconAlert size={28} />}
+            title="无法加载协作画板"
+            description={state.error?.message ?? '请检查工作区与插件服务是否就绪。'}
+            action={
+              <div className="cc-state-actions">
+                <button type="button" className="cc-btn cc-btn-primary" onClick={retryAll}>
+                  <IconRefresh size={14} />
+                  重试
+                </button>
+              </div>
+            }
+          />
+        </div>
+      )
+    }
+    if (state.phase === 'ready' && state.boards.length === 0) {
+      return (
+        <div className="cc-state">
+          <EmptyState
+            icon={<CanvasIcon size={32} />}
+            title="还没有协作画板"
+            description="创建一张画板开始协作。画板保存在工作区的 .dsh-canvas/workflows/ 下，节点可来自任意 Markdown 文件。"
+            action={
+              <div className="cc-state-actions">
+                <button type="button" className="cc-btn cc-btn-primary" onClick={openCreate}>
+                  <IconPlus size={14} />
+                  新建画板
+                </button>
+                <button type="button" className="cc-btn" onClick={retryAll}>
+                  <IconRefresh size={14} />
+                  重新加载
+                </button>
+              </div>
+            }
+          />
+        </div>
+      )
+    }
+    if (state.phase === 'ready' && state.boards.length > 0) {
+      return (
+        <div className="cc-state">
+          <EmptyState
+            icon={<CanvasIcon size={32} />}
+            title="选择一个画板"
+            description="从上方标签切换画板，或新建一个开始协作。"
+            action={
+              <div className="cc-state-actions">
+                <button
+                  type="button"
+                  className="cc-btn cc-btn-primary"
+                  onClick={() => {
+                    const next = state.boards.find((board) => !board.archived) ?? state.boards[0]
+                    if (next) void store.selectBoard(next.id)
+                  }}
+                >
+                  打开画板
+                </button>
+                <button type="button" className="cc-btn" onClick={openCreate}>
+                  <IconPlus size={14} />
+                  新建画板
+                </button>
+              </div>
+            }
+          />
+        </div>
+      )
+    }
+    return (
+      <div className="cc-state">
+        <div className="cc-loading">
+          <Spinner size={18} />
+          <span>正在载入协作画板…</span>
+        </div>
+      </div>
+    )
+  }
+
+  /* ------------------------------- render ------------------------------ */
+
+  return (
+    <div className="cc-root cc-panel" data-session-id={sessionId}>
+      <div className="cc-boardbar">
+        <div className="cc-boardtabs" role="tablist" aria-label="画板列表">
+          {boards.map((board) => {
+            const active = board.id === activeBoardId
+            return (
+              <div className={cn('cc-boardtab-wrap', active && 'cc-boardtab-wrap-active')} key={board.id}>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  className={cn('cc-boardtab', active && 'cc-boardtab-active', board.archived && 'cc-boardtab-archived')}
+                  onClick={() => {
+                    setBoardMenuId(null)
+                    if (!active) void store.selectBoard(board.id)
+                  }}
+                  title={`${board.title || board.id} · ${board.node_count} 个节点${board.archived ? ' · 已归档' : ''}${board.paused ? ' · 已暂停' : ''}`}
+                >
+                  {board.pinned ? <IconPin size={11} className="cc-boardtab-pin" /> : null}
+                  <span className="cc-boardtab-title">{board.title || board.id}</span>
+                  <span className="cc-boardtab-count">
+                    {board.done_count}/{board.node_count}
+                  </span>
+                  {board.error ? <IconAlert size={11} className="cc-boardtab-warn" /> : null}
+                </button>
+                <button
+                  type="button"
+                  className="cc-boardtab-more"
+                  aria-label={`${board.title || board.id} 的画板操作`}
+                  title="画板操作"
+                  aria-expanded={boardMenuId === board.id}
+                  onClick={(event) => {
+                    event.stopPropagation()
+                    setBoardMenuId((prev) => (prev === board.id ? null : board.id))
+                  }}
+                >
+                  <IconMore size={13} />
+                </button>
+                {boardMenuId === board.id ? (
+                  <div className="cc-boardtab-menu" role="menu" onMouseDown={(event) => event.stopPropagation()}>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="cc-context-item"
+                      onClick={() => {
+                        setBoardMenuId(null)
+                        setRenameBoardId(board.id)
+                      }}
+                    >
+                      <IconPencil size={13} />
+                      重命名
+                    </button>
+                    <button type="button" role="menuitem" className="cc-context-item" onClick={() => togglePin(board)}>
+                      <IconPin size={13} />
+                      {board.pinned ? '取消置顶' : '置顶画板'}
+                    </button>
+                    <button type="button" role="menuitem" className="cc-context-item" onClick={() => toggleArchive(board)}>
+                      <IconEyeOff size={13} />
+                      {board.archived ? '取消归档' : '归档画板'}
+                    </button>
+                    <div className="cc-context-sep" />
+                    <button type="button" role="menuitem" className="cc-context-item cc-context-danger" onClick={() => askDeleteBoard(board)}>
+                      <IconTrash size={13} />
+                      删除画板
+                    </button>
+                  </div>
+                ) : null}
+              </div>
+            )
+          })}
+          <button type="button" className="cc-boardtab cc-boardtab-add" onClick={openCreate} title="新建画板">
+            <IconPlus size={13} />
+            新建画板
+          </button>
+        </div>
+      </div>
+
+      <div className="cc-toolbar">
+        <div className="cc-toolbar-left">
+          <span
+            className={cn('cc-conn', `cc-conn-${state.connection}`)}
+            title={
+              state.connection === 'online'
+                ? '已通过 SSE 与画板服务保持实时同步'
+                : state.connection === 'reconnecting'
+                  ? '实时连接断开，正在自动重连…'
+                  : state.connection === 'connecting'
+                    ? '正在建立实时连接…'
+                    : '尚未连接实时通道'
+            }
+          >
+            <span className="cc-conn-dot" />
+            {connectionLabel}
+          </span>
+          {state.syncing ? (
+            <span className="cc-syncing" title="正在刷新画板…">
+              <Spinner size={12} />
+            </span>
+          ) : null}
+          {state.syncError ? (
+            <span className="cc-sync-error" title={`刷新失败：${state.syncError.message}`}>
+              <IconAlert size={13} />
+            </span>
+          ) : null}
+        </div>
+
+        <div className="cc-lens" role="tablist" aria-label="画板视角">
+          {LENS_OPTIONS.map((option) => (
+            <button
+              key={option.id}
+              type="button"
+              role="tab"
+              aria-selected={state.lens === option.id}
+              className={cn('cc-lens-btn', state.lens === option.id && 'cc-lens-btn-active')}
+              title={option.title}
+              onClick={() => store.setLens(option.id)}
+            >
+              {option.icon}
+              <span>{option.label}</span>
+            </button>
+          ))}
+        </div>
+
+        <div className="cc-toolbar-right">
+          <button
+            type="button"
+            className={cn('cc-tool-btn', state.showThumbs && 'cc-tool-btn-on')}
+            onClick={() => store.setShowThumbs(!state.showThumbs)}
+            title={state.showThumbs ? '隐藏卡片缩略图' : '显示卡片缩略图'}
+            aria-pressed={state.showThumbs}
+          >
+            {state.showThumbs ? <IconEye size={15} /> : <IconEyeOff size={15} />}
+            <span className="cc-tool-label">缩略图</span>
+          </button>
+          {snap ? (
+            <button
+              type="button"
+              className={cn('cc-tool-btn', snap.paused && 'cc-tool-btn-warn')}
+              onClick={togglePaused}
+              title={snap.paused ? '恢复自动流转' : '暂停自动流转'}
+              aria-pressed={snap.paused}
+            >
+              {snap.paused ? <IconPlay size={15} /> : <IconPause size={15} />}
+              <span className="cc-tool-label">{snap.paused ? '恢复' : '暂停'}</span>
+            </button>
+          ) : null}
+          <span className="cc-toolbar-sep" />
+          <button
+            type="button"
+            className="cc-tool-btn cc-tool-icon"
+            disabled={!snap}
+            onClick={() => void store.undoRedo('undo')}
+            title="撤销（Ctrl+Z）"
+            aria-label="撤销"
+          >
+            <IconUndo size={15} />
+          </button>
+          <button
+            type="button"
+            className="cc-tool-btn cc-tool-icon"
+            disabled={!snap}
+            onClick={() => void store.undoRedo('redo')}
+            title="重做（Ctrl+Shift+Z / Ctrl+Y）"
+            aria-label="重做"
+          >
+            <IconRedo size={15} />
+          </button>
+          <button
+            type="button"
+            className="cc-tool-btn cc-tool-icon"
+            onClick={retryAll}
+            title="刷新画板与工作区"
+            aria-label="刷新"
+          >
+            <IconRefresh size={15} />
+          </button>
+          <button
+            type="button"
+            className={cn('cc-tool-btn cc-tool-btn-text', pendingTotal > 0 && 'cc-tool-btn-attention')}
+            onClick={() => panelApi.openProposals(defaultProposalsTab)}
+            title="待审提议 / 预览 / 告警"
+          >
+            <IconProposals size={15} />
+            <span className="cc-tool-label">待办</span>
+            {pendingTotal > 0 ? <span className="cc-count-badge">{pendingTotal}</span> : null}
+          </button>
+        </div>
+      </div>
+
+      {banners.length > 0 ? <div className="cc-banners">{banners}</div> : null}
+
+      {snap ? (
+        <div className="cc-canvas-area">
+          <ErrorBoundary title="画布渲染出错">
+            <React.Suspense
+              fallback={
+                <div className="cc-canvas-loading">
+                  <Spinner size={18} />
+                  <span>正在载入画布…</span>
+                </div>
+              }
+            >
+              <LazyCanvasBoard
+                store={store}
+                state={state}
+                sessionId={sessionId}
+                panel={panelApi}
+                ghostPreview={ghostPreview}
+                overlayOpen={Boolean(drawerNodeId || proposalsOpen || previewSheet)}
+              />
+            </React.Suspense>
+          </ErrorBoundary>
+
+          {drawerNodeId ? (
+            <ErrorBoundary title="节点详情渲染出错">
+              <NodeDrawer
+                key={drawerNodeId}
+                store={store}
+                snapshot={snap}
+                sessions={state.sessions}
+                boards={state.boards}
+                nodeId={drawerNodeId}
+                onClose={() => setDrawerNodeId(null)}
+                onEditAssign={(refs, options) => panelApi.openAssign(refs, options)}
+                onInsertReference={(refs) => panelApi.insertReference(refs)}
+                onOpenSession={(targetSessionId) => panelApi.openSession(targetSessionId)}
+                onOpenPreview={(previewId) => panelApi.openPreviewReview(previewId)}
+                onOpenProposals={() => panelApi.openProposals('proposals')}
+                onSwitchBoard={(targetBoardId) => panelApi.switchBoard(targetBoardId)}
+                onConfirm={(request) => panelApi.confirm(request)}
+                onNotify={(text, kind) => panelApi.toast(text, kind)}
+              />
+            </ErrorBoundary>
+          ) : null}
+
+          {proposalsOpen ? (
+            <ErrorBoundary title="提议面板渲染出错">
+              <ProposalsPanel
+                store={store}
+                snapshot={snap}
+                sessions={state.sessions}
+                initialTab={proposalsOpen.tab}
+                onClose={() => setProposalsOpen(null)}
+                onOpenPreview={(previewId) => panelApi.openPreviewReview(previewId)}
+                onOpenNode={(nodeId) => setDrawerNodeId(nodeId)}
+                onConfirm={(request) => panelApi.confirm(request)}
+              />
+            </ErrorBoundary>
+          ) : null}
+
+          {previewSheet ? (
+            <ErrorBoundary title="预览审阅渲染出错">
+              <PreviewReview
+                store={store}
+                snapshot={snap}
+                sessions={state.sessions}
+                previewId={previewSheet.previewId}
+                onClose={() => setPreviewSheet(null)}
+                onConfirm={(request) => panelApi.confirm(request)}
+              />
+            </ErrorBoundary>
+          ) : null}
+        </div>
+      ) : (
+        renderBoardState()
+      )}
+
+      {assignState && snap ? (
+        <AssignPopover
+          store={store}
+          snapshot={snap}
+          sessions={state.sessions}
+          sessionId={sessionId}
+          refs={assignState.refs}
+          title={assignState.title}
+          initialInstruction={assignState.instruction}
+          targetNodeId={assignState.targetNodeId}
+          onClose={() => setAssignState(null)}
+          onToast={(text, kind) => pushToast(text, kind ?? 'info')}
+        />
+      ) : null}
+
+      {createOpen ? (
+        <CreateBoardModal
+          store={store}
+          boards={state.boards}
+          onClose={() => setCreateOpen(false)}
+          onCreated={() => setCreateOpen(false)}
+        />
+      ) : null}
+
+      {renameTarget ? (
+        <RenameBoardModal store={store} board={renameTarget} onClose={() => setRenameBoardId(null)} />
+      ) : null}
+
+      {linkPicker ? (
+        <FilePickerModal
+          title="链接已有 .md 为节点"
+          subtitle="选择一个 Markdown 文件；原文件不会被移动，节点会通过 source 引用它。"
+          files={linkPicker.files ?? []}
+          loading={linkPicker.loading}
+          error={linkPicker.error}
+          multiple={false}
+          confirmLabel="链接为节点"
+          onRetry={() => loadLinkPickerFiles(store, setLinkPicker)}
+          onClose={() => setLinkPicker(null)}
+          onPick={pickLinkedFile}
+        />
+      ) : null}
+
+      {confirmRequest ? <ConfirmDialog request={confirmRequest} onClose={() => setConfirmRequest(null)} /> : null}
+
+      <Toasts />
+    </div>
+  )
+}

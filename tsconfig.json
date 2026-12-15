@@ -1,0 +1,12 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "jsx": "react",
+    "types": ["node"],
+    "paths": {
+      "@dsh-weaveflow/core": ["./packages/core/src/index.ts"],
+      "@dsh-weaveflow/core/protocol": ["./packages/core/src/protocol.ts"]
+    }
+  },
+  "include": ["packages/*/src/**/*.ts", "packages/*/src/**/*.tsx", "tests/**/*.ts", "scripts/**/*.mjs"]
+}

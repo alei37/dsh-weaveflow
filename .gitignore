@@ -1,0 +1,15 @@
+node_modules/
+dist/
+coverage/
+*.log
+.DS_Store
+.env
+.env.*
+# Generated E2E artifacts may contain local paths / personal UI state
+tests/e2e/screenshots/
+tests/e2e/last-run.json
+# Dedicated E2E workspace (kept as an empty directory in git)
+test-workspace/.dsh-canvas/
+test-workspace/workflows/
+test-workspace/e2e-assets/
+test-workspace/perf-assets/

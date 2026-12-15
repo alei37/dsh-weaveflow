@@ -1,0 +1,77 @@
+{
+  "name": "dsh-weaveflow",
+  "version": "0.1.0",
+  "license": "MIT",
+  "description": "织流（WeaveFlow）——多会话协作工作流画布：在 DSH 右侧边栏把工作区里的 Markdown 协作流程实时映射成可拖拽、可审批、可让 AI 精准改局部的多画板画布。",
+  "type": "module",
+  "main": "./dist/host/index.js",
+  "icon": "./icon.svg",
+  "exports": {
+    ".": "./dist/host/index.js",
+    "./client": "./dist/client/client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "dist",
+    "cordis.patch.yml",
+    "locale",
+    "icon.svg",
+    "docs",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=22.12.0",
+    "dsh": ">=0.3.0-rc.1 <0.4.0"
+  },
+  "scripts": {
+    "prepare": "node scripts/build.mjs",
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "test:core": "vitest run tests/core",
+    "test:integration": "vitest run tests/integration",
+    "verify": "node scripts/verify.mjs",
+    "check": "pnpm build && pnpm typecheck && pnpm test",
+    "test:coverage": "vitest run tests/core --coverage --coverage.include=packages/core/src/** --coverage.reporter=text-summary"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-sidebar-right",
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-session",
+        "@deepseek-ai/dsh-client-ui-workspace"
+      ]
+    }
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitest/coverage-v8": "5.1.2",
+    "@xyflow/react": "^13.1.0",
+    "elkjs": "^0.12.2",
+    "esbuild": "^0.28.2",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "typescript": "^5.9.3",
+    "vitest": "^5.1.2",
+    "yaml": "^2.9.1"
+  },
+  "author": "alei37",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/alei37/dsh-weaveflow.git"
+  },
+  "homepage": "https://github.com/alei37/dsh-weaveflow#readme",
+  "bugs": {
+    "url": "https://github.com/alei37/dsh-weaveflow/issues"
+  }
+}

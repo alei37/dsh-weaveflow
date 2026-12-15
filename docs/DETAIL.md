@@ -1,0 +1,67 @@
+# 织流 WeaveFlow（dsh-weaveflow）
+
+**多会话协作工作流画布**：把工作区里的 Markdown 流程实时映射成一张可拖拽、可审批、可让 AI 精准改局部的多画板画布。多个会话像经纬线一样，在同一张画布上被织成一条可追踪的工作流。
+
+
+## 亮点
+
+- **画板即工作区文件**：拓扑/状态写在 `BOARD.md` 与节点 `.md`，几何只存在 `layout.json`，图片不内嵌 base64；所有内容可 Git 管理，多个独立会话天然共享同一份事实。
+- **多画板 + 子画板**：一个工作区可有任意画板；`board_link` 节点聚合子画板 `done/total` 进度，一键切换。
+- **真正的拖拽画布**：框选/多选、分组与折叠、缩放、磁性对齐辅助线、撤销/重做、elkjs 自动排版；节点只展示状态色条、标题、负责人、摘要、最多一张封面与徽章。
+- **给 AI 的精确手术刀**：节点、行范围、区域/分组、连线、产出图 5 种引用粒度，选中后「让 AI 改」签发一次性 Ticket，越界修改自动转成待审批提议；`preview_then_accept` 模式下先看文件 diff 和幽灵预览，再接受写入。
+- **人类控制权最高**：冻结节点/分组对 Agent 永远不可改；人工审批门只能人类放行；`strict` 模式还能在 Agent 直接 `write/edit/apply_patch` 冻结 `.md` 时拦截。
+- **容错不白屏**：坏 YAML 只降级单节点并标出行号；坏图块保留上一份有效画布；坏布局自动备份重排；缺文件/缺图片有明确占位；冻结文件被外部改动有告警与一键回滚。
+- **纯 HTTP 局域网可用**：不依赖 `crypto.randomUUID`/`crypto.subtle`；SSE 实时同步，多会话同一画板 1 秒内可见。
+- **Agent 工具齐备**：`canvas_list_boards`、`canvas_read`、`canvas_patch`、`canvas_propose`、`canvas_note_append`、`canvas_layout_check`；输出紧凑 JSON，不灌整篇 Markdown 或 base64。
+
+## 怎么用
+
+1. 在任意工作区打开会话 → 顶部工具栏点「画布」→ 新建画板（可在创建时链接工作区已有 `.md` 文件，原文件不会被改写）。空白新会话没有会话头部工具区，此时点右侧栏的「织流 · 协作画布」引导卡片即可打开同一个画布标签页。
+2. 拖拽、分组、连线、写摘要；双击空白新建节点/便签，双击标题或连线标签改名。
+3. 选中节点/行/区域/连线/图片 → 「@引用让 AI 改」→ 选目标会话、写指令 → 选择直接写入或先预览再写入 → 发送。
+4. 目标会话用 `canvas_patch(ticket_id=...)` 按范围修改；你在画布上审批提议/预览，或对冻结文件进行保护。
+5. 给节点设置 `owner_session` + 在 `.dsh-canvas/acl.yaml` 分配角色（默认 `worker` 可改自己的节点），或把 `mode` 设为 `open` 在信任环境放开协作。
+
+## 典型场景
+
+- **多 Agent 流水线**：规划会话 → 执行会话 → QC 会话，各自负责自己的节点；人类只在画布上拖拽、审批、看进展。
+- **研究/写作流程**：把 `docs/` 里已有的方案、提纲、草稿直接挂成节点；QC 会话追加评审批注；冻结定稿节点防止误改。
+- **带视觉产出的流程**：节点正文或 front matter 声明图片，画布自动抓取为画廊，支持灯箱与左右对比；让视觉模型改图时可按 `@node:id#img:output` 精确引用。
+
+## 数据在哪里
+
+```
+<workspace>/.dsh-canvas/{index.yaml,roles.yaml,tickets.json,proposals.json,alerts.json,trash/}
+<workspace>/workflows/<board_id>/{BOARD.md,layout.json,acl.yaml,ops.jsonl,<id>.canvas,nodes/*.md,nodes/*.notes.jsonl}
+```
+
+- 卸载插件不会删除这些数据；重新安装后所有画板、票据、提议、告警、撤销历史原样恢复。
+- 默认自动导出 JSON Canvas 1.0 到 `workflows/<id>/<id>.canvas`，方便其他工具复用。
+
+## 权限速查
+
+| 能力 | 典型角色 | 说明 |
+|---|---|---|
+| `read` / `propose` | 所有会话 | 读画布、提交待审批提议 |
+| `topology.write` | `pipeline_controller` | 增删节点/边、改标题、自动化 |
+| `content.write` | `worker`（`owner:self`）、`pipeline_controller` | 改摘要/正文/标签/负责人/产出 |
+| `layout.write` | `layout_artist`、`worker`（`owner:self`） | 拖拽、缩放、分组、便签 |
+| `runtime.report` | `worker`（`owner:self`） | 只更新自己负责节点的状态 |
+| `runtime.write` | `pipeline_controller` | 改任意状态、暂停/恢复、自动化 |
+| `review.write` | `qc_reviewer` | 追加评审结论；放行非人工审批门 |
+| `admin` | 仅人类 | 冻结/解冻；Agent 永远不可获得 |
+| Ticket | 由人类分配面板签发 | 一次性、范围锁定、可预览、可过期/撤销 |
+
+`acl.yaml` 里的 `auto_grants` 可由「同意并授权」提议自动追加；`roles.yaml` 可在工作区内自由增删角色，无需改代码。
+
+## 安全与边界
+
+- 资产代理只读取已知工作区内的图片（realpath containment + 扩展名白名单）；SVG 带 `CSP: sandbox` 与 `nosniff`。
+- 写入走每工作区串行队列 + 原子写 + `base_rev` CAS；冲突返回 `CONFLICT`/`PREVIEW_CONFLICT`，不静默覆盖。
+- 预览接受要求期间画板未被别人改动，保守但安全。
+- `strict` 拦截覆盖 `write`/`edit`/`apply_patch`，不覆盖任意 `bash` 命令；需要更强隔离请用沙箱策略。
+- 外部链接 `.md` 不会被自动化改写；需要修改时由人类显式编辑或通过 Ticket 授权。
+
+## 更多
+
+完整使用说明、磁盘协议、Agent 工具参数、错误码与开发指南见仓库 `README.md`；DSH 0.3.0-rc.1 接口实测见 `docs/dsh_03_api_probe.md`。

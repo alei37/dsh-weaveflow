@@ -1,0 +1,594 @@
+/**
+ * Pure translation between the host's board snapshot / preview and React Flow
+ * nodes + edges. No React, no DOM: safe to unit-test in node.
+ */
+import type { Edge, Node } from '@xyflow/react'
+import type {
+  BoardSnapshot,
+  GroupLayout,
+  GraphEdge,
+  GraphNode,
+  NodeKind,
+  NodeLayout,
+  NodeStatus,
+  NodeSummary,
+  OutputArtifact,
+  Preview,
+  StickyNote,
+} from '@dsh-weaveflow/core/protocol'
+import type { Lens } from './store'
+import { ownerColor, ownerLabel } from './util'
+
+export const NODE_PREFIX = 'n:'
+export const GROUP_PREFIX = 'g:'
+export const STICKY_PREFIX = 's:'
+export const EDGE_PREFIX = 'e:'
+export const GHOST_PREFIX = 'ghost:'
+
+export const CARD_DEFAULT_WIDTH = 260
+export const CARD_DEFAULT_HEIGHT = 138
+export const GATE_DEFAULT_HEIGHT = 150
+export const ARTIFACT_DEFAULT_HEIGHT = 220
+export const GROUP_DEFAULT_WIDTH = 520
+export const GROUP_DEFAULT_HEIGHT = 340
+export const STICKY_DEFAULT_WIDTH = 220
+export const STICKY_DEFAULT_HEIGHT = 124
+
+export function cardRfId(nodeId: string): string {
+  return `${NODE_PREFIX}${nodeId}`
+}
+export function groupRfId(groupId: string): string {
+  return `${GROUP_PREFIX}${groupId}`
+}
+export function stickyRfId(noteId: string): string {
+  return `${STICKY_PREFIX}${noteId}`
+}
+export function edgeRfId(edgeId: string): string {
+  return `${EDGE_PREFIX}${edgeId}`
+}
+
+export interface UnwrappedId {
+  type: 'node' | 'group' | 'sticky' | 'edge' | 'ghost'
+  id: string
+}
+
+export function unwrapId(rfId: string): UnwrappedId | null {
+  if (rfId.startsWith('ghost:')) return { type: 'ghost', id: rfId.slice('ghost:'.length) }
+  if (rfId.startsWith(NODE_PREFIX)) return { type: 'node', id: rfId.slice(NODE_PREFIX.length) }
+  if (rfId.startsWith(GROUP_PREFIX)) return { type: 'group', id: rfId.slice(GROUP_PREFIX.length) }
+  if (rfId.startsWith(STICKY_PREFIX)) return { type: 'sticky', id: rfId.slice(STICKY_PREFIX.length) }
+  if (rfId.startsWith(EDGE_PREFIX)) return { type: 'edge', id: rfId.slice(EDGE_PREFIX.length) }
+  return null
+}
+
+export interface FlowActions {
+  renameNode(nodeId: string, title: string): void
+  renameGroup(groupId: string, label: string): void
+  editSticky(noteId: string, text: string): void
+  toggleGroup(groupId: string): void
+  switchBoard(boardId: string): void
+  resizeNode(nodeId: string, rect: { x: number; y: number; width: number; height: number }): void
+  resizeGroup(groupId: string, rect: { x: number; y: number; width: number; height: number }): void
+  resizeSticky(noteId: string, rect: { x: number; y: number; width: number; height: number }): void
+  updateEdgeLabel(edgeId: string, label: string): void
+  setEdgeType(edgeId: string, type: 'normal' | 'conditional' | 'loop_back'): void
+  deleteEdge(edgeId: string): void
+  beginInteraction(): void
+  endInteraction(): void
+}
+
+export interface CardNodeData extends Record<string, unknown> {
+  kind: 'card'
+  nodeId: string
+  node: NodeSummary
+  width: number
+  height: number
+  showThumbs: boolean
+  lens: Lens
+  color: string | null
+  ownerColor: string
+  ownerLabel: string
+  workspaceKey: string
+  actions: FlowActions
+}
+
+export interface GroupNodeData extends Record<string, unknown> {
+  kind: 'group'
+  groupId: string
+  label: string
+  width: number
+  height: number
+  collapsed: boolean
+  frozen: boolean
+  color: string | null
+  memberCount: number
+  lens: Lens
+  actions: FlowActions
+}
+
+export interface StickyNodeData extends Record<string, unknown> {
+  kind: 'sticky'
+  noteId: string
+  text: string
+  color: string | null
+  actions: FlowActions
+}
+
+export interface GhostNodeData extends Record<string, unknown> {
+  kind: 'ghost'
+  variant: 'node' | 'group' | 'sticky'
+  title: string
+  change: 'add' | 'update'
+  width: number
+  height: number
+  text?: string
+}
+
+export interface EdgeNodeData extends Record<string, unknown> {
+  kind: 'edge'
+  edgeId: string
+  label: string
+  condition: string
+  edgeType: 'normal' | 'conditional' | 'loop_back'
+  broken: boolean
+  ghost: boolean
+  from: string
+  to: string
+  actions?: FlowActions
+}
+
+export interface BuildFlowOptions {
+  showThumbs: boolean
+  lens: Lens
+  actions: FlowActions
+  selectedNodeIds?: Set<string>
+  selectedEdgeIds?: Set<string>
+}
+
+export interface FlowElements {
+  nodes: Node[]
+  edges: Edge[]
+  /** Edges whose endpoints are missing from the graph (not renderable). */
+  dangling: GraphEdge[]
+  nodeIds: Set<string>
+  edgeIds: Set<string>
+}
+
+function fallbackSummary(g: GraphNode, layoutNode: NodeLayout | undefined, snapshot: BoardSnapshot): NodeSummary {
+  const outputs = Array.isArray((g as { outputs?: OutputArtifact[] }).outputs) ? (g as { outputs?: OutputArtifact[] }).outputs! : []
+  return {
+    id: g.id,
+    kind: (g.kind ?? 'step') as NodeKind,
+    title: g.title || g.id,
+    status: 'pending',
+    summary: '',
+    tags: [],
+    owner_session: null,
+    owner_role: null,
+    gate_mode: g.gate_mode,
+    source: g.source ?? '',
+    source_exists: true,
+    internal: false,
+    degraded: false,
+    issues: [],
+    outputs,
+    cover: outputs.find((o) => o.pinned) ?? outputs[0] ?? null,
+    group_id: layoutNode?.group_id ?? null,
+    frozen: Boolean(layoutNode?.frozen),
+    frozen_by: layoutNode?.frozen_by ?? null,
+    notes_count: 0,
+    pending_proposals: 0,
+    has_directives: false,
+    target_board: g.target_board,
+    board_link: g.target_board ? snapshot.board_links?.[g.target_board] ?? null : null,
+    review: null,
+  }
+}
+
+function graphNodesOf(snapshot: BoardSnapshot): GraphNode[] {
+  if (snapshot.graph && Array.isArray(snapshot.graph.nodes)) return snapshot.graph.nodes
+  return (snapshot.nodes ?? []).map((n) => ({
+    id: n.id,
+    kind: n.kind,
+    title: n.title,
+    source: n.source,
+    gate_mode: n.gate_mode,
+    target_board: n.target_board,
+  }))
+}
+
+function graphEdgesOf(snapshot: BoardSnapshot): GraphEdge[] {
+  if (snapshot.edges && snapshot.edges.length > 0) return snapshot.edges
+  if (snapshot.graph && Array.isArray(snapshot.graph.edges)) return snapshot.graph.edges
+  return []
+}
+
+export function defaultCardHeight(kind: NodeKind, node: NodeSummary | undefined, showThumbs: boolean): number {
+  if (kind === 'gate') return GATE_DEFAULT_HEIGHT
+  if (kind === 'artifact') return showThumbs && node?.cover ? ARTIFACT_DEFAULT_HEIGHT : CARD_DEFAULT_HEIGHT
+  return CARD_DEFAULT_HEIGHT
+}
+
+/** Convert a snapshot into React Flow nodes + edges. */
+export function buildFlowElements(snapshot: BoardSnapshot, options: BuildFlowOptions): FlowElements {
+  const { showThumbs, lens, actions } = options
+  const selectedNodeIds = options.selectedNodeIds ?? new Set<string>()
+  const selectedEdgeIds = options.selectedEdgeIds ?? new Set<string>()
+  const graphNodes = graphNodesOf(snapshot)
+  const graphEdges = graphEdgesOf(snapshot)
+  const summaryMap = new Map<string, NodeSummary>()
+  for (const n of snapshot.nodes ?? []) summaryMap.set(n.id, n)
+  const layoutNodes = snapshot.layout?.nodes ?? {}
+  const groups: GroupLayout[] = Array.isArray(snapshot.layout?.groups) ? snapshot.layout.groups : []
+  const groupMap = new Map<string, GroupLayout>()
+  for (const g of groups) groupMap.set(g.id, g)
+  const nodeIds = new Set<string>(graphNodes.map((n) => n.id))
+
+  // Resolve the group membership of every graph node (layout wins over summary).
+  const memberCount = new Map<string, number>()
+  const groupOf = new Map<string, string>()
+  for (const g of graphNodes) {
+    const ln = layoutNodes[g.id]
+    const s = summaryMap.get(g.id)
+    const gid = ln?.group_id ?? s?.group_id ?? null
+    if (gid && groupMap.has(gid)) {
+      groupOf.set(g.id, gid)
+      memberCount.set(gid, (memberCount.get(gid) ?? 0) + 1)
+    }
+  }
+
+  const nodes: Node[] = []
+
+  // 1. Groups first: React Flow requires parents before children.
+  for (const group of groups) {
+    const width = Number.isFinite(group.width) && group.width > 0 ? group.width : GROUP_DEFAULT_WIDTH
+    const height = Number.isFinite(group.height) && group.height > 0 ? group.height : GROUP_DEFAULT_HEIGHT
+    const data: GroupNodeData = {
+      kind: 'group',
+      groupId: group.id,
+      label: group.label || '未命名分组',
+      width,
+      height,
+      collapsed: Boolean(group.collapsed),
+      frozen: Boolean(group.frozen),
+      color: group.color ?? null,
+      memberCount: memberCount.get(group.id) ?? 0,
+      lens,
+      actions,
+    }
+    nodes.push({
+      id: groupRfId(group.id),
+      type: 'group',
+      position: { x: group.x ?? 0, y: group.y ?? 0 },
+      width,
+      height,
+      style: { width, height },
+      data,
+      draggable: true,
+      selectable: true,
+      connectable: false,
+      deletable: false,
+      selected: selectedNodeIds.has(groupRfId(group.id)),
+      zIndex: -1,
+      className: 'cc-rf-group-node',
+    })
+  }
+
+  // 2. Cards.
+  for (const g of graphNodes) {
+    const s = summaryMap.get(g.id) ?? fallbackSummary(g, layoutNodes[g.id], snapshot)
+    const ln = layoutNodes[g.id]
+    const kind: NodeKind = g.kind ?? s.kind ?? 'step'
+    const width = Number.isFinite(ln?.width) && (ln?.width ?? 0) > 0 ? ln!.width! : CARD_DEFAULT_WIDTH
+    const height = Number.isFinite(ln?.height) && (ln?.height ?? 0) > 0 ? ln!.height! : defaultCardHeight(kind, s, showThumbs)
+    const gid = groupOf.get(g.id)
+    const group = gid ? groupMap.get(gid) : undefined
+    const collapsed = Boolean(group?.collapsed)
+    const absX = ln?.x ?? 0
+    const absY = ln?.y ?? 0
+    const data: CardNodeData = {
+      kind: 'card',
+      nodeId: g.id,
+      node: s,
+      width,
+      height,
+      showThumbs,
+      lens,
+      color: ln?.color ?? null,
+      ownerColor: ownerColor(s.owner_session, s.owner_role),
+      ownerLabel: ownerLabel(s.owner_session, s.owner_role),
+      workspaceKey: snapshot.workspaceKey ?? '',
+      actions,
+    }
+    const rfId = cardRfId(g.id)
+    const base: Node = {
+      id: rfId,
+      type: 'card',
+      position: group ? { x: absX - (group.x ?? 0), y: absY - (group.y ?? 0) } : { x: absX, y: absY },
+      width,
+      height,
+      style: { width, height },
+      data,
+      draggable: true,
+      selectable: true,
+      connectable: true,
+      deletable: false,
+      selected: selectedNodeIds.has(rfId),
+      hidden: collapsed,
+      zIndex: group ? 1 : 0,
+      className: 'cc-rf-card-node',
+    }
+    if (group) {
+      base.parentId = groupRfId(group.id)
+      base.extent = 'parent'
+      base.expandParent = false
+    }
+    nodes.push(base)
+  }
+
+  // 3. Sticky notes.
+  const notes: StickyNote[] = Array.isArray(snapshot.layout?.notes) ? snapshot.layout.notes : []
+  for (const note of notes) {
+    const width = Number.isFinite(note.width) && note.width > 0 ? note.width : STICKY_DEFAULT_WIDTH
+    const height = Number.isFinite(note.height) && note.height > 0 ? note.height : STICKY_DEFAULT_HEIGHT
+    const data: StickyNodeData = {
+      kind: 'sticky',
+      noteId: note.id,
+      text: note.text ?? '',
+      color: note.color ?? null,
+      actions,
+    }
+    const rfId = stickyRfId(note.id)
+    nodes.push({
+      id: rfId,
+      type: 'sticky',
+      position: { x: note.x ?? 0, y: note.y ?? 0 },
+      width,
+      height,
+      style: { width, height },
+      data,
+      draggable: true,
+      selectable: true,
+      connectable: false,
+      deletable: false,
+      selected: selectedNodeIds.has(rfId),
+      zIndex: 2,
+      className: 'cc-rf-sticky-node',
+    })
+  }
+
+  // 4. Edges.
+  const edges: Edge[] = []
+  const dangling: GraphEdge[] = []
+  const edgeIds = new Set<string>()
+  for (const e of graphEdges) {
+    if (!nodeIds.has(e.from) || !nodeIds.has(e.to)) {
+      dangling.push(e)
+      continue
+    }
+    const fromSummary = summaryMap.get(e.from)
+    const toSummary = summaryMap.get(e.to)
+    const broken = Boolean(
+      (fromSummary && (!fromSummary.source_exists || fromSummary.degraded)) ||
+        (toSummary && (!toSummary.source_exists || toSummary.degraded)),
+    )
+    const edgeType = e.edge_type === 'conditional' || e.edge_type === 'loop_back' ? e.edge_type : 'normal'
+    const rfId = edgeRfId(e.id)
+    edgeIds.add(rfId)
+    const data: EdgeNodeData = {
+      kind: 'edge',
+      edgeId: e.id,
+      label: e.label ?? '',
+      condition: e.condition ?? '',
+      edgeType,
+      broken,
+      ghost: false,
+      from: e.from,
+      to: e.to,
+      actions,
+    }
+    edges.push({
+      id: rfId,
+      type: 'canvas',
+      source: cardRfId(e.from),
+      target: cardRfId(e.to),
+      sourceHandle: 'out',
+      targetHandle: 'in',
+      data,
+      selectable: true,
+      focusable: true,
+      deletable: false,
+      selected: selectedEdgeIds.has(rfId),
+      zIndex: 0,
+      className: broken ? 'cc-edge-broken' : undefined,
+    })
+  }
+
+  return { nodes, edges, dangling, nodeIds, edgeIds }
+}
+
+/* ---------------------------------------------------------------------- */
+/* Ghost preview elements                                                  */
+/* ---------------------------------------------------------------------- */
+
+export interface GhostElements {
+  nodes: Node[]
+  edges: Edge[]
+  hasVisual: boolean
+}
+
+/** Build dashed ghost nodes/edges from a pending preview's `visual`. */
+export function buildGhostElements(snapshot: BoardSnapshot, preview: Preview | null | undefined): GhostElements {
+  const empty: GhostElements = { nodes: [], edges: [], hasVisual: false }
+  const visual = preview?.visual
+  if (!preview || !visual) return empty
+  const ghostGraph = visual.graph
+  const visualLayout = visual.layout
+  if (!ghostGraph && !visualLayout) return empty
+  const visualNodes = visual.nodes ?? []
+  const summaryMap = new Map(visualNodes.map((n) => [n.id, n]))
+  const changed = visual.changed ?? {}
+  const changedNodeIds = new Set(changed.node_ids ?? [])
+  const changedEdgeIds = new Set(changed.edge_ids ?? [])
+  const changedGroupIds = new Set(changed.group_ids ?? [])
+  const changedStickyIds = new Set(changed.sticky_ids ?? [])
+  const hasFilter = changedNodeIds.size + changedEdgeIds.size + changedGroupIds.size + changedStickyIds.size > 0
+  const realNodeIds = new Set((snapshot.nodes ?? []).map((n) => n.id))
+  const realEdgeIds = new Set((snapshot.edges ?? []).map((e) => e.id))
+  const realGroupIds = new Set((snapshot.layout?.groups ?? []).map((g) => g.id))
+  const realStickyIds = new Set((snapshot.layout?.notes ?? []).map((n) => n.id))
+
+  const ghostGraphNodes = ghostGraph?.nodes ?? []
+  const ghostNodeById = new Map(ghostGraphNodes.map((n) => [n.id, n]))
+  const ghostNodeRfIds = new Map<string, string>()
+  const nodes: Node[] = []
+
+  // Ghost groups (only changed ones).
+  const groups = visualLayout?.groups ?? []
+  for (const group of groups) {
+    if (hasFilter && !changedGroupIds.has(group.id)) continue
+    if (!hasFilter && !changedGroupIds.has(group.id) && ghostGraphNodes.length > 0) continue
+    const rfId = `ghost:${GROUP_PREFIX}${group.id}`
+    const change: 'add' | 'update' = realGroupIds.has(group.id) ? 'update' : 'add'
+    const width = group.width || GROUP_DEFAULT_WIDTH
+    const height = group.height || GROUP_DEFAULT_HEIGHT
+    const data: GhostNodeData = {
+      kind: 'ghost',
+      variant: 'group',
+      title: group.label || group.id,
+      change,
+      width,
+      height,
+    }
+    nodes.push({
+      id: rfId,
+      type: 'ghost',
+      position: { x: group.x ?? 0, y: group.y ?? 0 },
+      width,
+      height,
+      style: { width, height },
+      data,
+      draggable: false,
+      selectable: false,
+      connectable: false,
+      focusable: false,
+      zIndex: 997,
+      className: 'cc-rf-ghost-node',
+    })
+  }
+
+  // Ghost cards.
+  ghostGraphNodes.forEach((gn, index) => {
+    if (hasFilter && !changedNodeIds.has(gn.id)) return
+    const ln = visualLayout?.nodes?.[gn.id] ?? snapshot.layout?.nodes?.[gn.id]
+    const summary = summaryMap.get(gn.id) ?? (snapshot.nodes ?? []).find((n) => n.id === gn.id)
+    const kind: NodeKind = gn.kind ?? summary?.kind ?? 'step'
+    const width = ln?.width ?? (kind === 'gate' ? CARD_DEFAULT_WIDTH : CARD_DEFAULT_WIDTH)
+    const height = ln?.height ?? defaultCardHeight(kind, summary, false)
+    const change: 'add' | 'update' = realNodeIds.has(gn.id) ? 'update' : 'add'
+    const title = summary?.title || gn.title || gn.id
+    const rfId = `ghost:${NODE_PREFIX}${gn.id}`
+    ghostNodeRfIds.set(gn.id, rfId)
+    const data: GhostNodeData = {
+      kind: 'ghost',
+      variant: 'node',
+      title,
+      change,
+      width,
+      height,
+      text: summary?.summary ?? '',
+    }
+    nodes.push({
+      id: rfId,
+      type: 'ghost',
+      position: { x: ln?.x ?? 80 + index * 32, y: ln?.y ?? 80 + index * 24 },
+      width,
+      height,
+      style: { width, height },
+      data,
+      draggable: false,
+      selectable: false,
+      connectable: false,
+      focusable: false,
+      zIndex: 1000,
+      className: 'cc-rf-ghost-node',
+    })
+  })
+
+  // Ghost stickies.
+  const stickies = visualLayout?.notes ?? []
+  for (const note of stickies) {
+    if (!changedStickyIds.has(note.id)) continue
+    const rfId = `ghost:${STICKY_PREFIX}${note.id}`
+    const change: 'add' | 'update' = realStickyIds.has(note.id) ? 'update' : 'add'
+    const width = note.width || STICKY_DEFAULT_WIDTH
+    const height = note.height || STICKY_DEFAULT_HEIGHT
+    const data: GhostNodeData = {
+      kind: 'ghost',
+      variant: 'sticky',
+      title: '便签',
+      change,
+      width,
+      height,
+      text: note.text ?? '',
+    }
+    nodes.push({
+      id: rfId,
+      type: 'ghost',
+      position: { x: note.x ?? 0, y: note.y ?? 0 },
+      width,
+      height,
+      style: { width, height },
+      data,
+      draggable: false,
+      selectable: false,
+      connectable: false,
+      focusable: false,
+      zIndex: 998,
+      className: 'cc-rf-ghost-node',
+    })
+  }
+
+  // Ghost edges.
+  const ghostEdges = ghostGraph?.edges ?? []
+  const realGraphNodeIds = new Set(graphNodesOf(snapshot).map((n) => n.id))
+  const edges: Edge[] = []
+  for (const e of ghostEdges) {
+    if (hasFilter && !changedEdgeIds.has(e.id)) continue
+    if (!ghostNodeById.has(e.from) && !realGraphNodeIds.has(e.from)) continue
+    if (!ghostNodeById.has(e.to) && !realGraphNodeIds.has(e.to)) continue
+    // A ghost edge to an unmodified real node is noise unless it is new/changed.
+    const source = ghostNodeRfIds.get(e.from) ?? cardRfId(e.from)
+    const target = ghostNodeRfIds.get(e.to) ?? cardRfId(e.to)
+    const edgeType = e.edge_type === 'conditional' || e.edge_type === 'loop_back' ? e.edge_type : 'normal'
+    const data: EdgeNodeData = {
+      kind: 'edge',
+      edgeId: e.id,
+      label: e.label ?? '',
+      condition: e.condition ?? '',
+      edgeType,
+      broken: false,
+      ghost: true,
+      from: e.from,
+      to: e.to,
+    }
+    edges.push({
+      id: `ghost:${EDGE_PREFIX}${e.id}`,
+      type: 'canvas',
+      source,
+      target,
+      sourceHandle: 'out',
+      targetHandle: 'in',
+      data,
+      selectable: false,
+      focusable: false,
+      deletable: false,
+      zIndex: 999,
+      className: 'cc-edge-ghost',
+      animated: false,
+      hidden: !realEdgeIds.has(e.id) ? false : false,
+    })
+  }
+
+  return { nodes, edges, hasVisual: true }
+}

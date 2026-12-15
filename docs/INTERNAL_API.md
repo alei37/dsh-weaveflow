@@ -1,0 +1,268 @@
+# Internal contracts (Lead-owned, frozen for parallel work)
+
+This file freezes the interfaces between the three packages and the browser.
+Protocol types live in `packages/core/src/protocol.ts`; codec/schema helpers in
+`packages/core/src/md-codec.ts` and `schema.ts`.
+
+## 1. `@dsh-weaveflow/core` public API
+
+`packages/core/src/index.ts` must export everything from `protocol.ts`,
+`md-codec.ts`, `schema.ts`, plus:
+
+### `layout.ts`
+```ts
+export async function computeAutoLayout(
+  graph: BoardGraph,
+  options?: { direction?: 'RIGHT' | 'DOWN'; sizes?: Record<string, { width: number; height: number }> },
+): Promise<LayoutData>;           // groups: [], notes: [], nodes positioned without overlap (elkjs)
+export function fallbackGridLayout(graph: BoardGraph): LayoutData;
+```
+
+### `permissions.ts`
+```ts
+export interface PermissionTarget {
+  nodeId?: string;
+  groupId?: string;
+  edgeId?: string;
+  /** Node context for scope checks. */
+  node?: { id: string; kind: NodeKind; tags: string[]; owner_session: string | null; group_id: string | null } | null;
+  boardLevel?: boolean;
+}
+export interface PermissionQuery {
+  boardId: string;
+  graph: BoardGraph;
+  layout: LayoutData;
+  acl: AclConfig;
+  roles: RolesConfig;
+}
+export interface PermissionDecision { allowed: boolean; code?: string; reason?: string; matched?: Grant }
+export function rolesOfSession(sessionId: string, acl: AclConfig): string[];
+export function grantsOfSession(sessionId: string, acl: AclConfig, roles: RolesConfig): Grant[];
+export function sessionCapabilities(sessionId: string, acl: AclConfig, roles: RolesConfig): Capability[];
+export function can(actor: PatchActor, capability: Capability, target: PermissionTarget, query: PermissionQuery): PermissionDecision;
+/** Any-of capabilities. */
+export function canAny(actor: PatchActor, capabilities: Capability[], target: PermissionTarget, query: PermissionQuery): PermissionDecision;
+export function isFrozenTarget(target: PermissionTarget, layout: LayoutData): { frozen: boolean; scope?: 'node' | 'group' };
+export interface OpPermission {
+  /** Each inner array is an any-of requirement; every requirement must pass. */
+  requirements: Capability[][];
+  targets: PermissionTarget[];
+  summary: string;
+  humanOnly?: boolean;
+}
+export function describeOp(op: CanvasOp, state: { graph: BoardGraph; layout: LayoutData }): OpPermission;
+```
+
+Semantics:
+- `actor.kind === 'human'` or `'system'` passes every capability check and freeze
+  check. `actor.kind === 'session'` uses grants.
+- `read` and `propose` are implicit for every session. `admin` is human-only
+  unless a role explicitly grants it.
+- `acl.mode === 'open'`: any session has every write capability on `*` (never
+  `admin`). `role_based` / `strict`: union of `sessions[sid].roles` (from
+  `roles.yaml`), `sessions[sid].grants`, and `acl.auto_grants` for `sid`.
+- Scope selectors: `*`, `owner:self` (node.owner_session === actor.session_id),
+  `group:<id>` (node group_id / target groupId), `tag:<name>`, `kind:<type>`,
+  `nodes:[a,b]` (nodeId in list; for an edge target, either endpoint).
+- `isFrozenTarget`: a node is frozen when its own `layout.nodes[id].frozen` or
+  its group's `layout.groups[].frozen` is true. A group target checks the group.
+- `describeOp` maps operations to capabilities:
+  - topology: `add_node`, `remove_node`, `add_edge`, `update_edge`,
+    `remove_edge`, `set_board_title`, `set_automation`, `relink_source`
+    → `topology.write` (targets: the board for structural ops; node/dedge for
+    node/edge specific ops)
+  - content: `update_node_body`, `replace_node_lines`, `append_directive`,
+    `attach_artifact`, `detach_artifact`, `pin_artifact`
+    → `content.write` (targets: the node). `update_node` splits fields:
+    title/summary/tags/owner_session/owner_role/kind/source/gate_mode/target_board
+    → `content.write`; `status` → any-of `[runtime.write, runtime.report]`.
+  - layout: `set_node_layout`, `set_layout`, `add_group`, `update_group`,
+    `remove_group`, `add_sticky`, `update_sticky`, `remove_sticky`
+    → `layout.write` (targets: the node(s)/group(s)/board).
+  - `set_paused` → `runtime.write` (board target).
+  - `gate_decision` → `review.write`, but `humanOnly: true` when the gate's
+    `gate_mode === 'human'` or unset.
+  - `set_frozen` → `admin`.
+  - `add_node` creates a new node target; scope matching for new nodes should
+    pass when the grant scope is `*`, `group:<given layout.group_id>`,
+    `kind:<kind>`, `tag:<tag>`, or `nodes:[...]` containing the explicit id.
+
+### `tickets.ts`
+```ts
+export interface TicketState { next: number; tickets: Ticket[]; previews: Preview[] }
+export class TicketStore {
+  constructor(state?: TicketState);
+  issue(input: TicketInput, options?: { now?: Date; nowIso?: string }): Ticket;
+  get(id: string): Ticket | undefined;
+  list(boardId?: string): Ticket[];
+  revoke(id: string): boolean;
+  markUsed(id: string): void;
+  isExpired(ticket: Ticket, now?: Date): boolean;
+  prune(now?: Date): void;
+  addPreview(preview: Preview): void;
+  getPreview(id: string): Preview | undefined;
+  listPreviews(boardId?: string, status?: Preview['status']): Preview[];
+  updatePreview(id: string, patch: Partial<Preview>): Preview | undefined;
+  removePreview(id: string): boolean;
+  toJSON(): TicketState;
+  static fromJSON(value: unknown): TicketStore;
+}
+export function newTicketId(sequence: number): string; // tkt_<4+ random/sequence hex>
+export function newPreviewId(sequence: number): string;
+export interface TicketCheckState { boardId: string; graph: BoardGraph; layout: LayoutData }
+export interface TicketSplit {
+  ok: boolean;
+  error?: CanvasError;
+  allowed: { index: number; op: CanvasOp; req: OpPermission }[];
+  outOfScope: { index: number; op: CanvasOp; reason: string; code: string }[];
+}
+export function splitOpsByTicket(ticket: Ticket | undefined, ops: CanvasOp[], state: TicketCheckState, sessionId: string, now?: Date): TicketSplit;
+```
+Semantics:
+- `issue` fills `ticket_id`, `created_at`, `expires_at` (default ttl 1800s),
+  `status: 'active'`, `issued_by: 'human'`, default allowed caps from targets
+  (`content.write`, plus `layout.write` for node/group/region/board targets).
+- `splitOpsByTicket`: `ok:false` only for ticket-level failures (missing,
+  expired, used, revoked, wrong session, wrong board). Per-op violations go to
+  `outOfScope`. An op is in scope when:
+  - a `board` target exists, or capability requirement matches
+    `ticket.allowed_capabilities` AND every target is inside ticket targets:
+    - `node` target: ops on that node (all caps on that node, layout included).
+    - `node_lines` target: `replace_node_lines` on that node with
+      `[start_line, end_line] ⊆ [lines[0], lines[1]]`; plus reads only; if the
+      ticket carries `sha256`, the caller (store) verifies current selection
+      hash and fails the ticket with code `TICKET_STALE`.
+    - `edge` target: edge ops / layout on edge endpoints only if caps allow.
+    - `group` target: group layout ops and node ops for nodes in that group.
+    - `region` target: node ops for listed nodes, edge ops whose endpoints are
+      both listed, group ops for the layout group containing them.
+    - `node_image` target: `attach_artifact` / `detach_artifact` /
+      `pin_artifact` on that node.
+- `gate_decision` `humanOnly` ops are never allowed for a ticket.
+
+### `layout-check.ts`
+```ts
+export function checkLayout(graph: BoardGraph, layout: LayoutData): LayoutCheckResult;
+export async function suggestLayout(graph: BoardGraph, layout?: LayoutData): Promise<Record<string, { x: number; y: number }>>;
+```
+
+### `canvas-export.ts`
+```ts
+export function toJsonCanvas(input: { graph: BoardGraph; layout: LayoutData; nodes: NodeSummary[] }): string;
+```
+
+### `references.ts` (implemented by Lead in store.ts; exported)
+The store exposes `buildReferences`.
+
+### `store.ts`
+`WorkspaceStore` is implemented by the Lead. Host uses only the methods below.
+```ts
+export interface WorkspaceStoreOptions {
+  root: string;                       // canonical absolute workspace root
+  now?: () => Date;
+  notifySession?: (sessionId: string, text: string, extra?: { image?: { path: string; mediaType: string; data: string } }) => Promise<void> | void;
+  onChange?: (event: CanvasEvent) => void;
+  logger?: { info?: (...a: unknown[]) => void; warn?: (...a: unknown[]) => void; error?: (...a: unknown[]) => void };
+  exportJsonCanvas?: boolean;
+  assetRoots?: string[];              // extra read-only roots for artifacts
+  roleTemplates?: RolesConfig;        // optional override of built-in templates
+}
+export class WorkspaceStore {
+  readonly root: string;
+  constructor(options: WorkspaceStoreOptions);
+  async listBoards(): Promise<{ boards: BoardListing[]; default_board: string | null; issues: ParseIssue[] }>;
+  async resolveBoardId(boardId?: string): Promise<string | null>;
+  async getSnapshot(boardId: string | undefined, actor: PatchActor): Promise<BoardSnapshot>;
+  async getNodeDetail(boardId: string, nodeId: string): Promise<NodeDetail>;
+  async patch(boardId: string, ops: CanvasOp[], options: PatchOptions): Promise<PatchResult>;
+  async propose(boardId: string, input: ProposeRequest, actor: PatchActor): Promise<ProposeResult>;
+  async decideProposal(boardId: string, proposalId: string, decision: 'once' | 'grant' | 'reject', actor: PatchActor): Promise<ProposalDecisionResult>;
+  async appendNote(boardId: string, input: NoteAppendRequest, actor: PatchActor): Promise<{ ok: boolean; note?: NoteEntry; error?: CanvasError }>;
+  async createBoard(input: BoardCreateRequest, actor: PatchActor): Promise<BoardCreateResult>;
+  async updateBoardMeta(boardId: string, patch: { title?: string; pinned?: boolean; archived?: boolean }, actor: PatchActor): Promise<{ ok: boolean; error?: CanvasError }>;
+  async deleteBoard(boardId: string, actor: PatchActor): Promise<{ ok: boolean; error?: CanvasError }>;
+  async issueTicket(input: TicketInput): Promise<{ ok: boolean; ticket?: Ticket; error?: CanvasError }>;
+  async decidePreview(boardId: string, previewId: string, decision: 'accept' | 'reject', actor: PatchActor): Promise<PreviewDecisionResult>;
+  async undoRedo(boardId: string, direction: 'undo' | 'redo', actor: PatchActor): Promise<UndoRedoResult>;
+  async getPermissions(boardId: string, sessionId: string): Promise<{ roles: string[]; capabilities: Capability[] }>;
+  async setAcl(boardId: string, acl: AclConfig, actor: PatchActor): Promise<{ ok: boolean; error?: CanvasError }>;
+  async listAlerts(boardId?: string): Promise<Alert[]>;
+  async resolveAlert(boardId: string, alertId: string, action: 'rollback' | 'dismiss', actor: PatchActor): Promise<{ ok: boolean; error?: CanvasError }>;
+  async refreshFromDisk(options?: { paths?: string[]; external?: boolean }): Promise<{ changed: boolean; board_ids: string[]; alerts: Alert[] }>;
+  async scanMarkdownFiles(): Promise<MarkdownFileListing>;
+  async buildReferences(boardId: string, refs: ReferenceSpec[]): Promise<{ ok: boolean; contexts?: ReferenceContext[]; targets?: TicketTarget[]; default_capabilities?: Capability[]; error?: CanvasError }>;
+  /** Directories the host watcher should watch. Refreshed on demand. */
+  watchedDirs(): string[];
+  /** Relative paths of node files whose content is frozen (for strict pre-execute hook). */
+  async frozenSources(): Promise<string[]>;
+  dispose(): void;
+}
+```
+`PatchOptions.actor` is required. `base_rev` is `options.base_rev`.
+
+## 2. HTTP API (`packages/host/src/rpc.ts`)
+
+Prefix `API_PREFIX = /api/plugins/dsh-weaveflow`. Every route registered
+with `{ kind: 'prefix', path: API_PREFIX, auth: 'required', handler }` (see
+`dsh-lectero/lib/routes.js`). JSON body limit 4 MiB. Cross-site write guard as
+in lectero (`Origin/Referer` host match, `Content-Type: application/json`).
+Responses: `{ ok: true, ... }` / `{ ok: false, error: { code, message, details? } }`.
+
+- `GET /context?sessionId=` → `{ ok, sessionId, workspaceKey, workspaceRoot, session_title,
+  default_board, boards: BoardListing[], session: SessionInfo, sessions: SessionInfo[] }`
+- `GET /board?workspace=&board=&sessionId=` → `{ ok, snapshot: BoardSnapshot, sessions: SessionInfo[] }`
+- `GET /node?workspace=&board=&node=&sessionId=` → `{ ok, detail: NodeDetail }`
+- `POST /patch` `{ workspace, board_id, base_rev?, ops, ticket_id?, sessionId? }`
+  → human actor; `{ ok, result: PatchResult }`
+- `POST /board` `{ workspace, action: 'create' | 'update_meta' | 'delete', ... }`
+  (human): create → `{ ok, board, snapshot }` (snapshot for the new board);
+  update_meta `{ board_id, title?, pinned?, archived? }`; delete `{ board_id }`.
+- `POST /undo` `{ workspace, board_id, direction }` → `{ ok, result: UndoRedoResult }`
+- `POST /proposal/decide` `{ workspace, board_id, proposal_id, decision }` →
+  `{ ok, result: ProposalDecisionResult }`
+- `POST /preview/decide` `{ workspace, board_id, preview_id, decision }` →
+  `{ ok, result: PreviewDecisionResult }`
+- `POST /note` `{ workspace, board_id, node_id, text, kind?, verdict?, data? }`
+  → `{ ok, note }`
+- `POST /assign` (human, `AssignRequest` + `workspace`, `sessionId`) →
+  `{ ok, result: AssignResult }`; builds references, issues a ticket, and when
+  `deliver === 'send'` posts the composed message to the target session via
+  `sessionController.prompt(...)`; `deliver === 'draft'` only returns text.
+- `POST /ticket/revoke` `{ workspace, ticket_id }` → `{ ok }`
+- `POST /alert` `{ workspace, board_id, alert_id, action: 'rollback' | 'dismiss' }`
+  → `{ ok, result }`
+- `POST /acl` `{ workspace, board_id, acl }` → `{ ok, result }`
+- `GET /files?workspace=` → `{ ok, files: MarkdownFileListing['files'] }`
+- `GET /sessions?workspace=&sessionId=` → `{ ok, sessions: SessionInfo[] }`
+- `GET /asset?workspace=&path=&t=&w=` → binary image; see plan §5.3
+  (realpath containment, whitelist png/jpg/jpeg/webp/gif/svg, SVG gets
+  `Content-Security-Policy: sandbox` + `X-Content-Type-Options: nosniff`,
+  403 otherwise; `w` may be ignored).
+- `GET /events?workspace=&sessionId=&board=` → SSE (`text/event-stream`):
+  initial `event: hello` with a `CanvasEvent`, then `event: change` on every
+  store `onChange`; heartbeat `: ping` every 15s. Clean up on close.
+
+Session resolution: client sends `sessionId`; host resolves `cwd` via
+`ctx.sessionController.list({}, signal)` (`item.cwd`), canonicalizes with
+`fs.realpath`, falls back to `resolveAgent(sessionId)` for hidden sessions.
+`workspaceKey` is that canonical absolute path. The host keeps a
+`WorkspaceStore` per canonical root.
+
+## 3. Client UI (`packages/web-ui`)
+
+- Bundle: `dist/client/client.js` is `window.__ModuleLoader__.load({ id: 'dsh-weaveflow', factory(require) { ... } })`.
+  React/ReactDOM are required from the DSH module table (`require('react')`,
+  `require('react-dom')`); everything else is bundled.
+- Registers `ctx.sidebarRightTabs.register({ id: TAB_ID, kind: TAB_KIND, title,
+  guide: [{ id: 'weaveflow', order: 45, title, description, icon }] })`,
+  body `sidebar.right.pane.tab` keyed `TAB_ID`, title
+  `sidebar.right.pane.tab.title`, header button in
+  `conversation.session.header.utilities` (list, `id: 'weaveflow'`,
+  `order: -7`) — NOT `conversation.session.header.corner` (single slot already
+  occupied by the sidebar expand button).
+- Uses `ctx.sidebarRight.openTab(TAB_KIND, { params })` to open/focus.
+- Uses `ctx.uiWorkspace.openSession(sessionId)` to jump to a session.
+- Uses `ctx.conversation.input.for(ctx.sessions.scope(sessionId))` to insert
+  text into the current composer (`setDraft` / `insertQuote` / `focus`).
+- Fetches via same-origin `fetch(`${API_PREFIX}/...`)`; SSE via `EventSource`
+  with sessionId param. Fallback IDs: never call `crypto.randomUUID` directly.
