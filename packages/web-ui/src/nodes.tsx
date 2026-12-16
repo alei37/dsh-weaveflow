@@ -139,8 +139,10 @@ export const CardNode = memo(function CardNode(props: NodeProps) {
           actions.endInteraction()
         }}
       />
-      <Handle type="target" position={Position.Left} id="in" className="cc-handle cc-handle-in" isConnectable={props.isConnectable} />
-      <Handle type="source" position={Position.Right} id="out" className="cc-handle cc-handle-out" isConnectable={props.isConnectable} />
+      <Handle type="source" position={Position.Top} id="top" className="cc-port cc-port-top" isConnectable={props.isConnectable} />
+      <Handle type="source" position={Position.Right} id="right" className="cc-port cc-port-right" isConnectable={props.isConnectable} />
+      <Handle type="source" position={Position.Bottom} id="bottom" className="cc-port cc-port-bottom" isConnectable={props.isConnectable} />
+      <Handle type="source" position={Position.Left} id="left" className="cc-port cc-port-left" isConnectable={props.isConnectable} />
       <span className="cc-card-accent" aria-hidden="true" />
 
       <div className="cc-card-inner">

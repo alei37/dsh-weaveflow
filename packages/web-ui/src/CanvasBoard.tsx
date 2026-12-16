@@ -11,6 +11,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Background,
   BackgroundVariant,
+  ConnectionMode,
   MiniMap,
   ReactFlow,
   ReactFlowProvider,
@@ -21,6 +22,8 @@ import {
   type Connection,
   type Edge,
   type Node,
+  type OnConnectEnd,
+  type OnConnectStart,
   type OnEdgesChange,
   type OnNodesChange,
   type OnSelectionChangeParams,
@@ -37,6 +40,7 @@ import type {
 import {
   buildFlowElements,
   buildGhostElements,
+  CARD_DEFAULT_HEIGHT,
   CARD_DEFAULT_WIDTH,
   cardRfId,
   defaultCardHeight,
@@ -44,7 +48,11 @@ import {
   edgeRfId,
   FlowActions,
   groupRfId,
+  GROUP_DEFAULT_HEIGHT,
+  GROUP_DEFAULT_WIDTH,
   GROUP_PREFIX,
+  STICKY_DEFAULT_HEIGHT,
+  STICKY_DEFAULT_WIDTH,
   STICKY_PREFIX,
   stickyRfId,
   unwrapId,
@@ -53,6 +61,7 @@ import {
 import { EDGE_TYPES_MAP, requestEdgeEdit } from './edges'
 import { NODE_TYPES } from './nodes'
 import {
+  arrangeBoardWithGroups,
   arrangeNodesWithElk,
   boundingBox,
   computeSnap,
@@ -64,6 +73,7 @@ import {
   type AlignmentGuides,
   type Rect,
 } from './layout'
+import { findGroupAtPoint, fitGroupRect, resolveCardGroupDrop } from './grouping'
 import { CANVAS_THEME, EDGE_COLORS, STATUS_COLORS, useThemeMode } from './theme'
 import {
   CanvasIcon,
@@ -136,6 +146,15 @@ const GHOST_SELECTOR = [
   '.cc-canvas-empty',
   '.cc-edge-defs',
 ].join(', ')
+
+function eventPoint(event: MouseEvent | TouchEvent): { x: number; y: number } {
+  if ('changedTouches' in event) {
+    const touch = event.changedTouches[0] ?? event.touches[0]
+    if (touch) return { x: touch.clientX, y: touch.clientY }
+  }
+  const mouse = event as MouseEvent
+  return { x: mouse.clientX, y: mouse.clientY }
+}
 
 type CanvasMenu =
   | { kind: 'create'; x: number; y: number; flow: { x: number; y: number } }
@@ -412,6 +431,11 @@ function FlowInner({ store, state, panel, ghostPreview, snapshot, overlayOpen, p
   const [showMinimap, setShowMinimap] = useState(true)
   const [helpOpen, setHelpOpen] = useState(false)
   const [toolMode, setToolMode] = useState<ToolMode>('select')
+  const [connecting, setConnecting] = useState(false)
+  const [spaceHeld, setSpaceHeld] = useState(false)
+  const [dropTargetId, setDropTargetId] = useState<string | null>(null)
+  const connectStartRef = useRef<{ x: number; y: number } | null>(null)
+  const dragExpansionsRef = useRef<Map<string, { x: number; y: number; width: number; height: number }>>(new Map())
   const wrapRef = useRef<HTMLDivElement | null>(null)
   const nodesRef = useRef<Node[]>([])
   const edgesRef = useRef<Edge[]>([])
@@ -535,6 +559,13 @@ function FlowInner({ store, state, panel, ghostPreview, snapshot, overlayOpen, p
   const [edges, setEdges] = useState<Edge[]>(() => builtEdges)
   nodesRef.current = nodes
   edgesRef.current = edges
+  const displayNodes = useMemo(() => {
+    if (!dropTargetId) return nodes
+    const targetRf = groupRfId(dropTargetId)
+    return nodes.map((n) =>
+      n.id === targetRf ? { ...n, className: cn(n.className, 'cc-group-drop-target') } : n,
+    )
+  }, [nodes, dropTargetId])
 
   useEffect(() => {
     setNodes(markConnectSource(builtNodes, connectRef.current))
@@ -745,6 +776,66 @@ function FlowInner({ store, state, panel, ghostPreview, snapshot, overlayOpen, p
     [tryConnect],
   )
 
+  const handleConnectStart: OnConnectStart = useCallback((event) => {
+    const pt = eventPoint(event)
+    connectStartRef.current = { x: pt.x, y: pt.y }
+    setConnecting(true)
+    setConnectFrom(null)
+  }, [])
+
+  const handleConnectEnd: OnConnectEnd = useCallback(
+    (event, state) => {
+      setConnecting(false)
+      const start = connectStartRef.current
+      connectStartRef.current = null
+      const fromNode = state?.fromNode
+      if (!fromNode) return
+      if (state.toNode || state.toHandle) return
+      const source = unwrapId(fromNode.id)
+      if (!source || source.type !== 'node') return
+      const pt = eventPoint(event)
+      if (start && Math.hypot(pt.x - start.x, pt.y - start.y) < 12) return
+      const wrap = wrapRef.current
+      if (!wrap) return
+      const rect = wrap.getBoundingClientRect()
+      if (pt.x < rect.left || pt.x > rect.right || pt.y < rect.top || pt.y > rect.bottom) return
+      const target = event.target as Element | null
+      if (
+        target &&
+        typeof target.closest === 'function' &&
+        target.closest('.cc-dock, .cc-help-pop, .cc-selection-bar, .cc-context-menu, .cc-connect-hint, .cc-drawer, .cc-sheet')
+      ) {
+        return
+      }
+      const flow = rf.screenToFlowPosition({ x: pt.x, y: pt.y })
+      const snapNow = snapRef.current
+      const groupId = findGroupAtPoint({ x: flow.x, y: flow.y }, snapNow.layout.groups)
+      const nodeId = randomId('step', 5)
+      const ops: CanvasOp[] = [
+        {
+          op: 'add_node',
+          node: {
+            id: nodeId,
+            kind: 'step',
+            title: '新步骤',
+            status: 'pending',
+            body: '## 说明\n\n在这里记录这一步的目标、做法与产出。\n',
+          },
+          layout: {
+            x: Math.round(flow.x - CARD_DEFAULT_WIDTH / 2),
+            y: Math.round(flow.y - CARD_DEFAULT_HEIGHT / 2),
+            width: CARD_DEFAULT_WIDTH,
+            height: CARD_DEFAULT_HEIGHT,
+            group_id: groupId,
+          },
+        },
+        { op: 'add_edge', edge: { from: source.id, to: nodeId, edge_type: 'normal' } },
+      ]
+      void store.patch(ops, { successToast: '已新建节点并连线（可 Ctrl+Z 撤销）' })
+    },
+    [rf, store],
+  )
+
   const startConnect = useCallback(
     (nodeId: string) => {
       setMenu(null)
@@ -797,6 +888,8 @@ function FlowInner({ store, state, panel, ghostPreview, snapshot, overlayOpen, p
   const handleDragStart = useCallback(() => {
     interactingRef.current = true
     setGuides(EMPTY_GUIDES)
+    setDropTargetId(null)
+    dragExpansionsRef.current.clear()
     if (connectRef.current) setConnectFrom(null)
   }, [])
 
@@ -808,27 +901,105 @@ function FlowInner({ store, state, panel, ghostPreview, snapshot, overlayOpen, p
       const current = nodesRef.current
       const posMap = new Map<string, { x: number; y: number }>()
       for (const n of list) posMap.set(n.id, n.position)
-      const absRectOf = (n: Node): Rect => {
+      const absRectOf = (n: Node, useSnap: { dx: number; dy: number } = { dx: 0, dy: 0 }): Rect => {
         const w = Number(n.width ?? (typeof n.style?.width === 'number' ? n.style.width : CARD_DEFAULT_WIDTH))
-        const h = Number(n.height ?? (typeof n.style?.height === 'number' ? n.style.height : 150))
+        const h = Number(n.height ?? (typeof n.style?.height === 'number' ? n.style.height : CARD_DEFAULT_HEIGHT))
         const parent = n.parentId ? current.find((x) => x.id === n.parentId) : undefined
         const pos = posMap.get(n.id) ?? n.position
         const parentPos = parent ? posMap.get(parent.id) ?? parent.position : { x: 0, y: 0 }
-        return { x: parentPos.x + pos.x, y: parentPos.y + pos.y, width: w, height: h }
+        return {
+          x: parentPos.x + pos.x + useSnap.dx,
+          y: parentPos.y + pos.y + useSnap.dy,
+          width: w,
+          height: h,
+        }
       }
-      const draggedRects = current.filter((n) => draggedIds.has(n.id)).map(absRectOf)
+      const draggedRects = current.filter((n) => draggedIds.has(n.id)).map((n) => absRectOf(n))
       const box = boundingBox(draggedRects)
       if (!box) return
       const others = current
         .filter((n) => !draggedIds.has(n.id) && !n.hidden && !n.id.startsWith('ghost:'))
-        .map(absRectOf)
+        .map((n) => absRectOf(n))
       const zoom = rf.getZoom() || 1
       const snap = computeSnap(box, others, 6 / zoom)
-      if (snap.dx !== 0 || snap.dy !== 0) {
+
+      /* ---- group target highlight + live auto-expansion (right/bottom) ---- */
+      const groups = snapRef.current.layout.groups
+      let targetId: string | null = null
+      const requested = new Map<string, { x: number; y: number; width: number; height: number }>()
+      const nextGroupRects = new Map<string, { x: number; y: number; width: number; height: number }>()
+      for (const dn of list) {
+        const unwrapped = unwrapId(dn.id)
+        if (!unwrapped || unwrapped.type !== 'node') continue
+        const rfNode = current.find((n) => n.id === dn.id)
+        if (!rfNode) continue
+        const abs = absRectOf(rfNode, snap)
+        const center = { x: abs.x + abs.width / 2, y: abs.y + abs.height / 2 }
+        const gid = findGroupAtPoint(center, groups)
+        if (!gid) continue
+        targetId = gid
+        const group = groups.find((g) => g.id === gid)
+        if (!group || group.collapsed) continue
+        const live = dragExpansionsRef.current.get(gid)
+        const base = {
+          x: group.x,
+          y: group.y,
+          width: Math.max(group.width || GROUP_DEFAULT_WIDTH, live?.width ?? 0),
+          height: Math.max(group.height || GROUP_DEFAULT_HEIGHT, live?.height ?? 0),
+        }
+        const memberRects: Rect[] = []
+        for (const n of current) {
+          if (n.id.startsWith('ghost:')) continue
+          const u = unwrapId(n.id)
+          if (!u || u.type !== 'node') continue
+          const gidOfNode = snapRef.current.layout.nodes[u.id]?.group_id ?? snapRef.current.nodes.find((s2) => s2.id === u.id)?.group_id ?? null
+          if (gidOfNode !== gid) continue
+          if (n.id === dn.id) continue
+          const pg = n.parentId ? current.find((x) => x.id === n.parentId) : undefined
+          const np = pg ? { x: pg.position.x + n.position.x, y: pg.position.y + n.position.y } : n.position
+          const nw = Number(n.width ?? (typeof n.style?.width === 'number' ? n.style.width : CARD_DEFAULT_WIDTH))
+          const nh = Number(n.height ?? (typeof n.style?.height === 'number' ? n.style.height : CARD_DEFAULT_HEIGHT))
+          memberRects.push({ x: np.x, y: np.y, width: nw, height: nh })
+        }
+        memberRects.push({ x: abs.x, y: abs.y, width: abs.width, height: abs.height })
+        const fit = fitGroupRect(base, memberRects, { growOnly: true })
+        const nextW = Math.max(base.width, fit.x + fit.width - group.x)
+        const nextH = Math.max(base.height, fit.y + fit.height - group.y)
+        const prev = requested.get(gid)
+        const rect = {
+          x: group.x,
+          y: group.y,
+          width: Math.max(nextW, prev?.width ?? 0),
+          height: Math.max(nextH, prev?.height ?? 0),
+        }
+        requested.set(gid, rect)
+        nextGroupRects.set(gid, rect)
+      }
+      for (const [gid, rect] of nextGroupRects) dragExpansionsRef.current.set(gid, rect)
+      setDropTargetId((prev) => (prev === targetId ? prev : targetId))
+
+      const dxSnap = snap.dx
+      const dySnap = snap.dy
+      if (dxSnap !== 0 || dySnap !== 0 || requested.size > 0) {
         setNodes((prev) =>
-          prev.map((n) =>
-            draggedIds.has(n.id) ? { ...n, position: { x: n.position.x + snap.dx, y: n.position.y + snap.dy } } : n,
-          ),
+          prev.map((n) => {
+            let next = n
+            if (draggedIds.has(n.id) && (dxSnap !== 0 || dySnap !== 0)) {
+              next = { ...next, position: { x: next.position.x + dxSnap, y: next.position.y + dySnap } }
+            }
+            const u = unwrapId(n.id)
+            if (u && u.type === 'group') {
+              const rect = nextGroupRects.get(u.id)
+              if (rect) {
+                const curW = Number(next.width ?? next.style?.width ?? 0)
+                const curH = Number(next.height ?? next.style?.height ?? 0)
+                if (Math.abs(curW - rect.width) >= 0.5 || Math.abs(curH - rect.height) >= 0.5) {
+                  next = { ...next, width: rect.width, height: rect.height, style: { ...next.style, width: rect.width, height: rect.height } }
+                }
+              }
+            }
+            return next
+          }),
         )
       }
       setGuides((prev) =>
@@ -845,6 +1016,7 @@ function FlowInner({ store, state, panel, ghostPreview, snapshot, overlayOpen, p
     (_event: React.MouseEvent | MouseEvent | TouchEvent, node: Node, dragged: Node[]) => {
       interactingRef.current = false
       setGuides(EMPTY_GUIDES)
+      setDropTargetId(null)
       const current = nodesRef.current
       const list = (dragged && dragged.length > 0 ? dragged : [node]).filter((n) => !n.id.startsWith('ghost:'))
       const snap = snapRef.current
@@ -855,11 +1027,12 @@ function FlowInner({ store, state, panel, ghostPreview, snapshot, overlayOpen, p
         for (const n of list) {
           finalSize.set(n.id, {
             w: Number(n.width ?? (typeof n.style?.width === 'number' ? n.style.width : CARD_DEFAULT_WIDTH)),
-            h: Number(n.height ?? (typeof n.style?.height === 'number' ? n.style.height : 150)),
+            h: Number(n.height ?? (typeof n.style?.height === 'number' ? n.style.height : CARD_DEFAULT_HEIGHT)),
           })
         }
         const ops: CanvasOp[] = []
         const movedGroups: Array<{ group: GroupLayout; dx: number; dy: number }> = []
+        const movedGroupIds = new Set<string>()
 
         for (const dn of list) {
           const unwrapped = unwrapId(dn.id)
@@ -872,6 +1045,7 @@ function FlowInner({ store, state, panel, ghostPreview, snapshot, overlayOpen, p
           if (dx === 0 && dy === 0) continue
           ops.push({ op: 'update_group', group_id: g.id, patch: { x: Math.round(pos.x), y: Math.round(pos.y) } })
           movedGroups.push({ group: g, dx, dy })
+          movedGroupIds.add(g.id)
         }
         if (movedGroups.length > 0) {
           const movedChildren: Array<{ id: string; x: number; y: number }> = []
@@ -889,30 +1063,29 @@ function FlowInner({ store, state, panel, ghostPreview, snapshot, overlayOpen, p
           if (movedChildren.length > 0) ops.push({ op: 'set_layout', nodes: movedChildren })
         }
 
+        const affectedGroups = new Set<string>()
+        const draggedCardAbs = new Map<string, { x: number; y: number; width: number; height: number; groupId: string | null }>()
+
         for (const dn of list) {
           const unwrapped = unwrapId(dn.id)
-          if (!unwrapped || unwrapped.type === 'group' || unwrapped.type === 'edge') continue
+          if (!unwrapped || unwrapped.type === 'group' || unwrapped.type === 'edge' || unwrapped.type === 'ghost') continue
           if (unwrapped.type === 'node') {
-            const n = current.find((x) => x.id === dn.id)
-            if (!n) continue
-            const pos = finalPos.get(dn.id) ?? n.position
-            const size = finalSize.get(dn.id) ?? { w: CARD_DEFAULT_WIDTH, h: 150 }
-            const parentGroup = n.parentId ? snap.layout.groups.find((g) => groupRfId(g.id) === n.parentId) : undefined
+            const rfNode = current.find((x) => x.id === dn.id)
+            if (!rfNode) continue
+            const pos = finalPos.get(dn.id) ?? rfNode.position
+            const size = finalSize.get(dn.id) ?? { w: CARD_DEFAULT_WIDTH, h: CARD_DEFAULT_HEIGHT }
+            const parentGroup = rfNode.parentId ? snap.layout.groups.find((g) => groupRfId(g.id) === rfNode.parentId) : undefined
             let absX = pos.x
             let absY = pos.y
-            let nextGroupId: string | null | undefined
             if (parentGroup) {
-              absX = parentGroup.x + pos.x
-              absY = parentGroup.y + pos.y
-            } else {
-              const center = { x: absX + size.w / 2, y: absY + size.h / 2 }
-              const target = snap.layout.groups.find(
-                (g) => !g.collapsed && pointInRect(center, { x: g.x, y: g.y, width: g.width, height: g.height }),
-              )
-              const prevGroupId = snap.layout.nodes[unwrapped.id]?.group_id ?? snap.nodes.find((s) => s.id === unwrapped.id)?.group_id ?? null
-              if (target && target.id !== prevGroupId) nextGroupId = target.id
-              else if (!target && prevGroupId) nextGroupId = null
+              const groupRfNode = current.find((x) => x.id === groupRfId(parentGroup.id))
+              absX = (groupRfNode?.position.x ?? parentGroup.x) + pos.x
+              absY = (groupRfNode?.position.y ?? parentGroup.y) + pos.y
             }
+            const prevGroupId = snap.layout.nodes[unwrapped.id]?.group_id ?? snap.nodes.find((s) => s.id === unwrapped.id)?.group_id ?? null
+            const center = { x: absX + size.w / 2, y: absY + size.h / 2 }
+            const drop = resolveCardGroupDrop({ cardCenter: center, currentGroupId: prevGroupId, groups: snap.layout.groups })
+            const nextGroupId = drop.changed ? drop.groupId : undefined
             const prev = snap.layout.nodes[unwrapped.id]
             const x = Math.round(absX)
             const y = Math.round(absY)
@@ -922,16 +1095,71 @@ function FlowInner({ store, state, panel, ghostPreview, snapshot, overlayOpen, p
               if (nextGroupId !== undefined) patch.group_id = nextGroupId
               ops.push({ op: 'set_node_layout', node_id: unwrapped.id, patch })
             }
+            const finalGroupId = nextGroupId !== undefined ? nextGroupId : prevGroupId
+            draggedCardAbs.set(unwrapped.id, { x, y, width: size.w, height: size.h, groupId: finalGroupId })
+            if (finalGroupId) affectedGroups.add(finalGroupId)
+            if (prevGroupId && prevGroupId !== finalGroupId) affectedGroups.add(prevGroupId)
           } else if (unwrapped.type === 'sticky') {
-            const pos = finalPos.get(dn.id) ?? dn.position
+            const rfNode = current.find((x) => x.id === dn.id)
+            const pos = finalPos.get(dn.id) ?? rfNode?.position ?? { x: 0, y: 0 }
             const prev = snap.layout.notes.find((s) => s.id === unwrapped.id)
             if (!prev || Math.abs(prev.x - Math.round(pos.x)) > 0.5 || Math.abs(prev.y - Math.round(pos.y)) > 0.5) {
               ops.push({ op: 'update_sticky', note_id: unwrapped.id, patch: { x: Math.round(pos.x), y: Math.round(pos.y) } })
             }
           }
         }
+
+        // Fit affected groups around their members (grow-only; never shrinks).
+        if (affectedGroups.size > 0) {
+          const graphNodes = snap.graph?.nodes ?? snap.nodes.map((n) => ({ id: n.id }))
+          for (const gid of affectedGroups) {
+            if (movedGroupIds.has(gid)) continue
+            const group = snap.layout.groups.find((g) => g.id === gid)
+            if (!group || group.collapsed) continue
+            const base = {
+              x: group.x,
+              y: group.y,
+              width: group.width || GROUP_DEFAULT_WIDTH,
+              height: group.height || GROUP_DEFAULT_HEIGHT,
+            }
+            const memberRects: Rect[] = []
+            for (const gn of graphNodes) {
+              const ln = snap.layout.nodes[gn.id]
+              const s = snap.nodes.find((n) => n.id === gn.id)
+              const gidOfNode = draggedCardAbs.has(gn.id) ? draggedCardAbs.get(gn.id)!.groupId : (ln?.group_id ?? s?.group_id ?? null)
+              if (gidOfNode !== gid) continue
+              const draggedRect = draggedCardAbs.get(gn.id)
+              if (draggedRect) {
+                memberRects.push({ x: draggedRect.x, y: draggedRect.y, width: draggedRect.width, height: draggedRect.height })
+                continue
+              }
+              const rfNode = current.find((n) => n.id === cardRfId(gn.id))
+              if (!rfNode) {
+                if (ln) memberRects.push({ x: ln.x, y: ln.y, width: ln.width ?? CARD_DEFAULT_WIDTH, height: ln.height ?? CARD_DEFAULT_HEIGHT })
+                continue
+              }
+              const pg = rfNode.parentId ? current.find((x) => x.id === rfNode.parentId) : undefined
+              const ax = pg ? pg.position.x + rfNode.position.x : rfNode.position.x
+              const ay = pg ? pg.position.y + rfNode.position.y : rfNode.position.y
+              const ww = Number(rfNode.width ?? (typeof rfNode.style?.width === 'number' ? rfNode.style.width : CARD_DEFAULT_WIDTH))
+              const hh = Number(rfNode.height ?? (typeof rfNode.style?.height === 'number' ? rfNode.style.height : CARD_DEFAULT_HEIGHT))
+              memberRects.push({ x: ax, y: ay, width: ww, height: hh })
+            }
+            if (memberRects.length === 0) continue
+            const fit = fitGroupRect(base, memberRects, { growOnly: true })
+            if (fit.changed) {
+              ops.push({
+                op: 'update_group',
+                group_id: gid,
+                patch: { x: Math.round(fit.x), y: Math.round(fit.y), width: Math.round(fit.width), height: Math.round(fit.height) },
+              })
+            }
+          }
+        }
+
         if (ops.length > 0) void store.patch(ops)
       }
+      dragExpansionsRef.current.clear()
       // Apply any snapshot that arrived during the drag.
       pendingSnapRef.current = snapshotRefLatest.current
       flushPendingSnapshot()
@@ -999,15 +1227,17 @@ function FlowInner({ store, state, panel, ghostPreview, snapshot, overlayOpen, p
       if (target && typeof target.closest === 'function' && target.closest(GHOST_SELECTOR)) return
       const rect = wrapRef.current?.getBoundingClientRect()
       if (!rect) return
-      event.preventDefault()
       const flow = rf.screenToFlowPosition({ x: event.clientX, y: event.clientY })
-      setMenu({
-        kind: 'create',
-        ...menuPos(event.clientX, event.clientY, 196),
-        flow: { x: Math.round(flow.x), y: Math.round(flow.y) },
-      })
+      event.preventDefault()
+      panel.createStepAt(
+        {
+          x: Math.round(flow.x - CARD_DEFAULT_WIDTH / 2),
+          y: Math.round(flow.y - CARD_DEFAULT_HEIGHT / 2),
+        },
+        'step',
+      )
     },
-    [rf, menuPos],
+    [rf, panel],
   )
 
   const handlePaneContextMenu = useCallback(
@@ -1060,6 +1290,182 @@ function FlowInner({ store, state, panel, ghostPreview, snapshot, overlayOpen, p
     if (el) el.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true, view: window }))
   }, [])
 
+  const deleteSelection = useCallback(() => {
+    const sel = selectionRef.current
+    const snapNow = snapRef.current
+    if (sel.nodes.size === 0 && sel.edges.size === 0) return
+    const ops: CanvasOp[] = []
+    const groups = snapNow.layout.groups
+    let skippedFrozen = 0
+    let removedCards = 0
+    let removedGroups = 0
+    let removedStickies = 0
+    const removedNodeIds = new Set<string>()
+    for (const rfId of sel.nodes) {
+      const u = unwrapId(rfId)
+      if (!u) continue
+      if (u.type === 'node') {
+        const ln = snapNow.layout.nodes[u.id]
+        const s = snapNow.nodes.find((n) => n.id === u.id)
+        const gid = ln?.group_id ?? s?.group_id ?? null
+        const group = gid ? groups.find((g) => g.id === gid) : undefined
+        if (ln?.frozen || group?.frozen) {
+          skippedFrozen += 1
+          continue
+        }
+        if (!s && !ln) continue
+        ops.push({ op: 'remove_node', node_id: u.id })
+        removedNodeIds.add(u.id)
+        removedCards += 1
+      } else if (u.type === 'group') {
+        const g = groups.find((item) => item.id === u.id)
+        if (!g) continue
+        if (g.frozen) {
+          skippedFrozen += 1
+          continue
+        }
+        ops.push({ op: 'remove_group', group_id: u.id })
+        removedGroups += 1
+      } else if (u.type === 'sticky') {
+        if (!snapNow.layout.notes.some((n) => n.id === u.id)) continue
+        ops.push({ op: 'remove_sticky', note_id: u.id })
+        removedStickies += 1
+      }
+    }
+    const selectedEdges: Array<{ id: string; from: string; to: string }> = []
+    for (const rfId of sel.edges) {
+      const u = unwrapId(rfId)
+      if (u && u.type === 'edge') {
+        const edge = (snapNow.edges ?? []).find((e) => e.id === u.id)
+        if (edge) selectedEdges.push(edge)
+      }
+    }
+    // Edges touching a removed card disappear with the node itself.
+    for (const edge of selectedEdges) {
+      if (removedNodeIds.has(edge.from) || removedNodeIds.has(edge.to)) continue
+      ops.push({ op: 'remove_edge', edge_id: edge.id })
+    }
+    if (ops.length === 0) {
+      if (skippedFrozen > 0) panel.toast('所选节点已冻结，无法删除；请先解锁', 'info')
+      return
+    }
+    selectionRef.current = { nodes: new Set(), edges: new Set() }
+    setSelection({ nodes: [], edges: [] })
+    const summaryParts: string[] = []
+    if (removedCards > 0) summaryParts.push(`${removedCards} 个节点`)
+    if (removedGroups > 0) summaryParts.push(`${removedGroups} 个分组`)
+    if (removedStickies > 0) summaryParts.push(`${removedStickies} 张便签`)
+    const suffix = skippedFrozen > 0 ? `；已跳过 ${skippedFrozen} 个冻结项` : ''
+    void store.patch(ops, { successToast: `已删除 ${summaryParts.join('、')}${suffix}（可 Ctrl+Z 撤销）` }).then((result) => {
+      if (result?.ok) panel.closeDrawerFor([...removedNodeIds])
+    })
+  }, [store, panel])
+
+  const duplicateSelection = useCallback(() => {
+    const ids = [...selectionRef.current.nodes]
+      .map((rfId) => unwrapId(rfId))
+      .filter((u): u is NonNullable<typeof u> => Boolean(u) && u!.type === 'node')
+      .map((u) => u.id)
+    if (ids.length === 0) {
+      panel.toast('请先选择要复制的节点', 'info')
+      return
+    }
+    const snapNow = snapRef.current
+    void (async () => {
+      const ops: CanvasOp[] = []
+      let index = 0
+      for (const id of ids) {
+        const summary = snapNow.nodes.find((n) => n.id === id)
+        const ln = snapNow.layout.nodes[id]
+        if (!summary && !ln) continue
+        let detail: Awaited<ReturnType<CanvasStore['fetchNode']>> | null = null
+        try {
+          detail = await store.fetchNode(id)
+        } catch {
+          detail = null
+        }
+        const base = detail?.node ?? summary
+        if (!base) continue
+        const newId = randomId('copy', 5)
+        ops.push({
+          op: 'add_node',
+          node: {
+            id: newId,
+            kind: base.kind,
+            title: `${base.title || id} 副本`,
+            status: base.status,
+            summary: base.summary,
+            tags: base.tags,
+            owner_session: base.owner_session,
+            owner_role: base.owner_role,
+            gate_mode: base.gate_mode,
+            target_board: base.target_board,
+            body: detail?.body ?? undefined,
+          },
+          layout: {
+            x: Math.round((ln?.x ?? 80) + 32 + index * 18),
+            y: Math.round((ln?.y ?? 80) + 32 + index * 18),
+            width: ln?.width ?? CARD_DEFAULT_WIDTH,
+            height: ln?.height ?? defaultCardHeight(base.kind, base, state.showThumbs),
+            group_id: ln?.group_id ?? base.group_id ?? null,
+          },
+        })
+        index += 1
+      }
+      if (ops.length === 0) {
+        panel.toast('没有可复制的节点', 'info')
+        return
+      }
+      await store.patch(ops, { successToast: `已复制 ${ops.length} 个节点（可 Ctrl+Z 撤销）` })
+    })()
+  }, [store, panel, state.showThumbs])
+
+  const nudgeSelection = useCallback(
+    (dx: number, dy: number) => {
+      const sel = selectionRef.current
+      const snapNow = snapRef.current
+      if (sel.nodes.size === 0) return
+      const ops: CanvasOp[] = []
+      const groupDeltas = new Map<string, { dx: number; dy: number }>()
+      for (const rfId of sel.nodes) {
+        const u = unwrapId(rfId)
+        if (!u) continue
+        if (u.type === 'node') {
+          const ln = snapNow.layout.nodes[u.id]
+          const s = snapNow.nodes.find((n) => n.id === u.id)
+          const gid = ln?.group_id ?? s?.group_id ?? null
+          if (gid && sel.nodes.has(groupRfId(gid))) continue // moved with its selected group
+          const group = gid ? snapNow.layout.groups.find((g) => g.id === gid) : undefined
+          if (!ln || ln.frozen || group?.frozen) continue
+          ops.push({ op: 'set_node_layout', node_id: u.id, patch: { x: Math.round(ln.x + dx), y: Math.round(ln.y + dy) } })
+        } else if (u.type === 'sticky') {
+          const note = snapNow.layout.notes.find((n) => n.id === u.id)
+          if (!note) continue
+          ops.push({ op: 'update_sticky', note_id: u.id, patch: { x: Math.round(note.x + dx), y: Math.round(note.y + dy) } })
+        } else if (u.type === 'group') {
+          const g = snapNow.layout.groups.find((item) => item.id === u.id)
+          if (!g || g.frozen) continue
+          ops.push({ op: 'update_group', group_id: u.id, patch: { x: Math.round(g.x + dx), y: Math.round(g.y + dy) } })
+          groupDeltas.set(u.id, { dx, dy })
+        }
+      }
+      if (groupDeltas.size > 0) {
+        const movedChildren: Array<{ id: string; x: number; y: number }> = []
+        const graphNodes = snapNow.graph?.nodes ?? snapNow.nodes.map((n) => ({ id: n.id }))
+        for (const gn of graphNodes) {
+          const ln = snapNow.layout.nodes[gn.id]
+          const s = snapNow.nodes.find((n) => n.id === gn.id)
+          const gid = ln?.group_id ?? s?.group_id ?? null
+          const delta = gid ? groupDeltas.get(gid) : undefined
+          if (delta && ln) movedChildren.push({ id: gn.id, x: Math.round(ln.x + delta.dx), y: Math.round(ln.y + delta.dy) })
+        }
+        if (movedChildren.length > 0) ops.push({ op: 'set_layout', nodes: movedChildren })
+      }
+      if (ops.length > 0) void store.patch(ops)
+    },
+    [store],
+  )
+
   useEffect(() => {
     if (!menu) return
     const onDown = (event: MouseEvent) => {
@@ -1091,18 +1497,98 @@ function FlowInner({ store, state, panel, ghostPreview, snapshot, overlayOpen, p
         }
       }
       if (isEditableTarget(event.target)) return
-      if (event.metaKey || event.ctrlKey || event.altKey) return
-      if (event.key === 'f' || event.key === 'F') {
-        if (hasOpenModal()) return
+      if (hasOpenModal()) return
+      const mod = event.metaKey || event.ctrlKey
+      if (mod) {
+        if (event.altKey) return
+        if (event.key.toLowerCase() === 'd') {
+          event.preventDefault()
+          duplicateSelection()
+        }
+        return
+      }
+      if (event.altKey) return
+      if (event.code === 'Space' || event.key === ' ') {
+        const targetEl = event.target as Element | null
+        if (
+          targetEl &&
+          typeof targetEl.closest === 'function' &&
+          targetEl.closest('button, a, input, textarea, select, [contenteditable="true"]')
+        ) {
+          return
+        }
+        event.preventDefault()
+        if (!event.repeat) setSpaceHeld(true)
+        return
+      }
+      if (event.key === 'Delete' || event.key === 'Backspace') {
+        if (selectionRef.current.nodes.size > 0 || selectionRef.current.edges.size > 0) {
+          event.preventDefault()
+          deleteSelection()
+        }
+        return
+      }
+      if (event.key.startsWith('Arrow')) {
+        if (selectionRef.current.nodes.size === 0) return
+        event.preventDefault()
+        const step = event.shiftKey ? 10 : 1
+        if (event.key === 'ArrowLeft') nudgeSelection(-step, 0)
+        else if (event.key === 'ArrowRight') nudgeSelection(step, 0)
+        else if (event.key === 'ArrowUp') nudgeSelection(0, -step)
+        else if (event.key === 'ArrowDown') nudgeSelection(0, step)
+        return
+      }
+      if (event.key === '?') {
+        setHelpOpen(true)
+        return
+      }
+      if (event.shiftKey) return
+      const key = event.key.toLowerCase()
+      if (key === 'f') {
         event.preventDefault()
         fitAll()
-      } else if (event.key === '?') {
-        setHelpOpen(true)
+      } else if (key === 'v') {
+        setToolMode('select')
+      } else if (key === 'h') {
+        setToolMode('pan')
+      } else if (key === 'n') {
+        event.preventDefault()
+        createNodeAtCenter()
+      } else if (key === 'g') {
+        event.preventDefault()
+        createGroupAtCenter()
+      } else if (key === 's') {
+        event.preventDefault()
+        createStickyAtCenter()
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [menu, helpOpen, rf, fitAll])
+  }, [
+    menu,
+    helpOpen,
+    rf,
+    fitAll,
+    duplicateSelection,
+    deleteSelection,
+    nudgeSelection,
+    createNodeAtCenter,
+    createGroupAtCenter,
+    createStickyAtCenter,
+  ])
+
+  useEffect(() => {
+    const onUp = (event: KeyboardEvent) => {
+      if (event.code === 'Space' || event.key === ' ') setSpaceHeld(false)
+    }
+    const onBlur = () => setSpaceHeld(false)
+    window.addEventListener('keyup', onUp)
+    window.addEventListener('blur', onBlur)
+    return () => {
+      window.removeEventListener('keyup', onUp)
+      window.removeEventListener('blur', onBlur)
+    }
+  }, [])
 
   useEffect(() => {
     if (!helpOpen) return
@@ -1138,29 +1624,59 @@ function FlowInner({ store, state, panel, ghostPreview, snapshot, overlayOpen, p
     try {
       const layoutNodes = snap.layout.nodes
       const summaryMap = new Map(snap.nodes.map((n) => [n.id, n]))
-      const nodesForElk = graphNodes.map((g) => ({
+      const ids = new Set(graphNodes.map((g) => g.id))
+      const inputs = graphNodes.map((g) => ({
         id: g.id,
         width: layoutNodes[g.id]?.width ?? CARD_DEFAULT_WIDTH,
-        height: layoutNodes[g.id]?.height ?? defaultCardHeight((g as { kind?: string }).kind as CardNodeData['node']['kind'] ?? 'step', summaryMap.get(g.id), state.showThumbs),
+        height:
+          layoutNodes[g.id]?.height ??
+          defaultCardHeight(
+            ((g as { kind?: string }).kind as CardNodeData['node']['kind']) ?? 'step',
+            summaryMap.get(g.id),
+            state.showThumbs,
+          ),
+        x: layoutNodes[g.id]?.x,
+        y: layoutNodes[g.id]?.y,
       }))
-      const ids = new Set(nodesForElk.map((n) => n.id))
-      const edgesForElk = (snap.edges ?? [])
-        .filter((e) => ids.has(e.from) && ids.has(e.to))
-        .map((e) => ({ from: e.from, to: e.to }))
-      const positions = await arrangeNodesWithElk(nodesForElk, edgesForElk, 'RIGHT')
+      const edges = (snap.edges ?? []).filter((e) => ids.has(e.from) && ids.has(e.to)).map((e) => ({ from: e.from, to: e.to }))
+      const groups = snap.layout.groups.map((g) => ({
+        id: g.id,
+        x: g.x,
+        y: g.y,
+        width: g.width || GROUP_DEFAULT_WIDTH,
+        height: g.height || GROUP_DEFAULT_HEIGHT,
+        collapsed: Boolean(g.collapsed),
+        memberIds: graphNodes
+          .filter((gn) => (layoutNodes[gn.id]?.group_id ?? summaryMap.get(gn.id)?.group_id ?? null) === g.id)
+          .map((gn) => gn.id),
+      }))
+      const result = await arrangeBoardWithGroups({ nodes: inputs, edges, groups, direction: 'RIGHT' })
       const ops: CanvasOp[] = [
         {
           op: 'set_layout',
-          nodes: nodesForElk.map((n) => ({
-            id: n.id,
-            x: Math.round((positions[n.id]?.x ?? 0) + 40),
-            y: Math.round((positions[n.id]?.y ?? 0) + 40),
-            width: n.width,
-            height: n.height,
-          })),
+          nodes: inputs.map((n) => {
+            const r = result.nodes[n.id]
+            return {
+              id: n.id,
+              x: Math.round(r?.x ?? 40),
+              y: Math.round(r?.y ?? 40),
+              width: Math.round(r?.width ?? n.width),
+              height: Math.round(r?.height ?? n.height),
+            }
+          }),
+          groups: groups.map((g) => {
+            const r = result.groups[g.id]
+            return {
+              id: g.id,
+              x: Math.round(r?.x ?? g.x),
+              y: Math.round(r?.y ?? g.y),
+              width: Math.round(r?.width ?? g.width),
+              height: Math.round(r?.height ?? g.height),
+            }
+          }),
         },
       ]
-      await store.patch(ops, { successToast: '已整理全部节点（可 Ctrl+Z 撤销）' })
+      await store.patch(ops, { successToast: '已整理全部节点（保持分组，可 Ctrl+Z 撤销）' })
       fitLaterAfterFrame()
     } finally {
       setArranging(false)
@@ -1340,18 +1856,22 @@ function FlowInner({ store, state, panel, ghostPreview, snapshot, overlayOpen, p
         ghostPreview && 'cc-flow-ghost-wrap',
         lodFar && 'cc-flow-lod-far',
         connectFrom && 'cc-connect-mode',
+        connecting && 'cc-connecting',
+        (toolMode === 'pan' || spaceHeld) && 'cc-tool-pan',
         selectionBar && 'cc-has-selection',
       )}
       onDoubleClick={handleDoubleClick}
     >
       <ReactFlow
-        nodes={nodes}
+        nodes={displayNodes}
         edges={edges}
         nodeTypes={NODE_TYPES}
         edgeTypes={EDGE_TYPES_MAP}
         onNodesChange={handleNodesChange}
         onEdgesChange={handleEdgesChange}
         onConnect={handleConnect}
+        onConnectStart={handleConnectStart}
+        onConnectEnd={handleConnectEnd}
         onNodeClick={handleNodeClick}
         onNodeDoubleClick={handleNodeDoubleClick}
         onNodeContextMenu={handleNodeContextMenu}
@@ -1367,14 +1887,15 @@ function FlowInner({ store, state, panel, ghostPreview, snapshot, overlayOpen, p
         fitViewOptions={FIT_VIEW_OPTIONS}
         minZoom={0.2}
         maxZoom={2.5}
-        panOnDrag={toolMode === 'pan' ? true : [1]}
+        panOnDrag={toolMode === 'pan' || spaceHeld ? true : [1]}
         panOnScroll={false}
         panActivationKeyCode="Space"
-        selectionOnDrag={toolMode === 'select'}
+        selectionOnDrag={toolMode === 'select' && !spaceHeld}
         selectionKeyCode="Shift"
         selectionMode={SelectionMode.Partial}
         multiSelectionKeyCode="Shift"
         deleteKeyCode={null}
+        connectionMode={ConnectionMode.Loose}
         zoomOnDoubleClick={false}
         nodesDraggable
         nodesConnectable
@@ -1472,7 +1993,8 @@ function FlowInner({ store, state, panel, ghostPreview, snapshot, overlayOpen, p
             <div className="cc-help-row"><kbd>方向键</kbd><span>微调位置 · Shift 步进 10px</span></div>
             <div className="cc-help-row"><kbd>Ctrl/⌘ Z</kbd><span>撤销 · Shift 重做</span></div>
             <div className="cc-help-row"><kbd>F</kbd><span>适应全部节点</span></div>
-            <div className="cc-help-row"><kbd>双击 / 右键</kbd><span>空白处新建节点、分组、便签</span></div>
+            <div className="cc-help-row"><kbd>双击空白</kbd><span>在该位置新建步骤节点</span></div>
+            <div className="cc-help-row"><kbd>右键空白</kbd><span>新建节点、分组、便签</span></div>
             <div className="cc-help-row"><kbd>双击卡片</kbd><span>查看详情 · 双击标题改名</span></div>
             <div className="cc-help-row"><kbd>拖拽连接桩</kbd><span>拖到空白处松手，新建节点并连线</span></div>
           </div>

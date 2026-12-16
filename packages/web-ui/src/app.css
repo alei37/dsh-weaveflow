@@ -3485,3 +3485,65 @@ html:not([data-theme='light']):not([data-cc-theme='light']) [data-theme='dark'] 
 .cc-root .react-flow__edge.cc-edge-broken .cc-edge-path { stroke-dasharray: 5 4; }
 .cc-root .react-flow__handle.cc-handle-in,
 .cc-root .react-flow__handle.cc-handle-out { z-index: 2; }
+
+/* ==========================================================================
+   Phase 2 — four-way ports, drag-to-connect, free group drop
+   ========================================================================== */
+
+.cc-flow-wrap.cc-tool-pan .react-flow__pane { cursor: grab; }
+.cc-flow-wrap.cc-tool-pan .react-flow__pane:active { cursor: grabbing; }
+.cc-flow-wrap.cc-connecting .react-flow__pane { cursor: crosshair; }
+
+/* Four-way ports on cards: 10px dots at the card edge, shown on hover,
+   selection, connect-from mode or while dragging a connection. */
+.cc-root .react-flow__handle.cc-port {
+  width: 10px;
+  height: 10px;
+  min-width: 10px;
+  min-height: 10px;
+  border: 2px solid var(--cc-brand);
+  border-radius: 50%;
+  background: var(--cc-surface);
+  opacity: 0;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.2);
+  transition: opacity 0.15s ease, scale 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
+}
+.cc-root .react-flow__node-card:hover .react-flow__handle.cc-port,
+.cc-root .react-flow__node-card.selected .react-flow__handle.cc-port,
+.cc-root .react-flow__node-card:focus-within .react-flow__handle.cc-port,
+.cc-flow-wrap.cc-connect-mode .react-flow__handle.cc-port,
+.cc-flow-wrap.cc-connecting .react-flow__handle.cc-port {
+  opacity: 1;
+}
+.cc-root .react-flow__handle.cc-port:hover {
+  scale: 1.25;
+  transform: none;
+  background: var(--cc-brand);
+  box-shadow: 0 0 0 4px var(--cc-brand-soft);
+}
+.cc-root .react-flow__handle.cc-port.react-flow__handle-top:hover { transform: translate(-50%, -50%); }
+.cc-root .react-flow__handle.cc-port.react-flow__handle-bottom:hover { transform: translate(-50%, 50%); }
+.cc-root .react-flow__handle.cc-port.react-flow__handle-left:hover { transform: translate(-50%, -50%); }
+.cc-root .react-flow__handle.cc-port.react-flow__handle-right:hover { transform: translate(50%, -50%); }
+.cc-root .react-flow__handle.cc-port.connectingfrom,
+.cc-root .react-flow__handle.cc-port.connectingto {
+  opacity: 1;
+  background: var(--cc-brand);
+  box-shadow: 0 0 0 4px var(--cc-brand-soft);
+}
+.cc-root .react-flow__connection-path {
+  stroke: var(--cc-brand);
+  stroke-width: 1.8;
+}
+
+/* Group target while dragging a card over it. */
+.cc-root .react-flow__node-group.cc-group-drop-target .cc-group,
+.cc-root .cc-group.cc-group-drop-target {
+  border-style: dashed;
+  border-color: var(--cc-brand);
+  background: color-mix(in srgb, var(--cc-brand) 10%, transparent);
+  box-shadow: 0 0 0 3px var(--cc-brand-ring), inset 0 0 0 1px color-mix(in srgb, var(--cc-brand) 40%, transparent);
+}
+.cc-root .cc-group {
+  transition: border-color 0.14s ease, background 0.14s ease, box-shadow 0.14s ease;
+}

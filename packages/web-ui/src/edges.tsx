@@ -10,6 +10,7 @@ import {
 import type { EdgeNodeData } from './flow'
 import { IconPencil, IconTrash } from './icons'
 import { EDGE_TYPE_LABELS, EDGE_TYPE_ORDER } from './refs'
+import { buildLoopPath } from './routing'
 import { cn } from './util'
 
 /** Window event used by the canvas context menu / selection dock to start label editing. */
@@ -60,16 +61,35 @@ export const CanvasEdge = memo(function CanvasEdge(props: EdgeProps) {
 
   if (!data) return null
   const { edgeId, edgeType, broken, ghost, actions } = data
-  const curvature = edgeType === 'loop_back' ? 0.58 : edgeType === 'conditional' ? 0.34 : 0.28
-  const [path, labelX, labelY] = getBezierPath({
-    sourceX: props.sourceX,
-    sourceY: props.sourceY,
-    sourcePosition: props.sourcePosition,
-    targetX: props.targetX,
-    targetY: props.targetY,
-    targetPosition: props.targetPosition,
-    curvature,
-  })
+  const loopSide = data.loopSide
+  const loopLaneY = data.loopLaneY
+  let path: string
+  let labelX: number
+  let labelY: number
+  if (
+    (loopSide === 'top' || loopSide === 'bottom') &&
+    typeof loopLaneY === 'number' &&
+    Number.isFinite(loopLaneY)
+  ) {
+    const loop = buildLoopPath(props.sourceX, props.sourceY, props.targetX, props.targetY, loopLaneY, loopSide)
+    path = loop.path
+    labelX = loop.labelX
+    labelY = loop.labelY
+  } else {
+    const curvature = edgeType === 'loop_back' ? 0.58 : edgeType === 'conditional' ? 0.34 : 0.28
+    const [bezierPath, bezierLabelX, bezierLabelY] = getBezierPath({
+      sourceX: props.sourceX,
+      sourceY: props.sourceY,
+      sourcePosition: props.sourcePosition,
+      targetX: props.targetX,
+      targetY: props.targetY,
+      targetPosition: props.targetPosition,
+      curvature,
+    })
+    path = bezierPath
+    labelX = bezierLabelX
+    labelY = bezierLabelY
+  }
   const markerId = ghost ? 'cc-arrow-ghost' : broken ? 'cc-arrow-broken' : `cc-arrow-${edgeType}`
   const showLabel = Boolean(data.label || data.condition || edgeType === 'conditional')
   const labelText = data.label || (edgeType === 'conditional' ? data.condition || '条件' : '')

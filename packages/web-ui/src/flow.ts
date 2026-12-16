@@ -18,6 +18,7 @@ import type {
 } from '@dsh-weaveflow/core/protocol'
 import type { Lens } from './store'
 import { ownerColor, ownerLabel } from './util'
+import { planEdgeRoute, type PortSide, type RoutingRect } from './routing'
 
 export const NODE_PREFIX = 'n:'
 export const GROUP_PREFIX = 'g:'
@@ -138,6 +139,10 @@ export interface EdgeNodeData extends Record<string, unknown> {
   ghost: boolean
   from: string
   to: string
+  /** Detour side for a planned loop_back route (absent on other edges). */
+  loopSide?: 'top' | 'bottom' | null
+  /** Absolute flow Y of the loop-back lane (absent on non-loop edges). */
+  loopLaneY?: number | null
   actions?: FlowActions
 }
 
@@ -289,6 +294,7 @@ export function buildFlowElements(snapshot: BoardSnapshot, options: BuildFlowOpt
   }
 
   // 2. Cards.
+  const rectByNodeId = new Map<string, RoutingRect>()
   for (const g of graphNodes) {
     const s = summaryMap.get(g.id) ?? fallbackSummary(g, layoutNodes[g.id], snapshot)
     const ln = layoutNodes[g.id]
@@ -300,6 +306,7 @@ export function buildFlowElements(snapshot: BoardSnapshot, options: BuildFlowOpt
     const collapsed = Boolean(group?.collapsed)
     const absX = ln?.x ?? 0
     const absY = ln?.y ?? 0
+    rectByNodeId.set(g.id, { x: absX, y: absY, width, height })
     const data: CardNodeData = {
       kind: 'card',
       nodeId: g.id,
@@ -334,7 +341,6 @@ export function buildFlowElements(snapshot: BoardSnapshot, options: BuildFlowOpt
     }
     if (group) {
       base.parentId = groupRfId(group.id)
-      base.extent = 'parent'
       base.expandParent = false
     }
     nodes.push(base)
@@ -375,6 +381,8 @@ export function buildFlowElements(snapshot: BoardSnapshot, options: BuildFlowOpt
   const edges: Edge[] = []
   const dangling: GraphEdge[] = []
   const edgeIds = new Set<string>()
+  const allRects = Array.from(rectByNodeId.values())
+  let loopCounter = 0
   for (const e of graphEdges) {
     if (!nodeIds.has(e.from) || !nodeIds.has(e.to)) {
       dangling.push(e)
@@ -389,6 +397,22 @@ export function buildFlowElements(snapshot: BoardSnapshot, options: BuildFlowOpt
     const edgeType = e.edge_type === 'conditional' || e.edge_type === 'loop_back' ? e.edge_type : 'normal'
     const rfId = edgeRfId(e.id)
     edgeIds.add(rfId)
+    const isLoop = edgeType === 'loop_back'
+    const loopIndex = isLoop ? loopCounter : 0
+    if (isLoop) loopCounter += 1
+    const fromRect = rectByNodeId.get(e.from)
+    const toRect = rectByNodeId.get(e.to)
+    let sourceHandle: PortSide = 'right'
+    let targetHandle: PortSide = 'left'
+    let loopSide: 'top' | 'bottom' | null = null
+    let loopLaneY: number | null = null
+    if (fromRect && toRect) {
+      const plan = planEdgeRoute(fromRect, toRect, edgeType, allRects, loopIndex)
+      sourceHandle = plan.sourceHandle
+      targetHandle = plan.targetHandle
+      loopSide = plan.loopSide
+      loopLaneY = plan.loopLaneY
+    }
     const data: EdgeNodeData = {
       kind: 'edge',
       edgeId: e.id,
@@ -400,14 +424,16 @@ export function buildFlowElements(snapshot: BoardSnapshot, options: BuildFlowOpt
       from: e.from,
       to: e.to,
       actions,
+      ...(loopSide !== null ? { loopSide } : {}),
+      ...(loopLaneY !== null ? { loopLaneY } : {}),
     }
     edges.push({
       id: rfId,
       type: 'canvas',
       source: cardRfId(e.from),
       target: cardRfId(e.to),
-      sourceHandle: 'out',
-      targetHandle: 'in',
+      sourceHandle,
+      targetHandle,
       data,
       selectable: true,
       focusable: true,

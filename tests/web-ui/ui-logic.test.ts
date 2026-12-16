@@ -140,11 +140,12 @@ describe('buildFlowElements', () => {
     expect(built.nodeIds.has('e1')).toBe(false)
   })
 
-  it('places grouped cards relative to their group with extent parent', () => {
+  it('places grouped cards relative to their group without extent locking', () => {
     const b = built.nodes.find((n) => n.id === `${NODE_PREFIX}b`)!
     expect(b.parentId).toBe(`${GROUP_PREFIX}g1`)
     expect(b.position).toEqual({ x: 100, y: 100 })
-    expect(b.extent).toBe('parent')
+    expect(b.extent).toBeUndefined()
+    expect(b.expandParent).toBe(false)
     const a = built.nodes.find((n) => n.id === `${NODE_PREFIX}a`)!
     expect(a.parentId).toBeUndefined()
     expect(a.position).toEqual({ x: 40, y: 40 })
@@ -167,17 +168,35 @@ describe('buildFlowElements', () => {
     const e1 = built.edges.find((e) => e.id === `${EDGE_PREFIX}e1`)!
     expect(e1.source).toBe(`${NODE_PREFIX}a`)
     expect(e1.target).toBe(`${NODE_PREFIX}b`)
-    expect(e1.sourceHandle).toBe('out')
-    expect(e1.targetHandle).toBe('in')
+    // Absolute layout coords: a center (170, 109) -> b center (330, 255) is horizontal.
+    expect(e1.sourceHandle).toBe('right')
+    expect(e1.targetHandle).toBe('left')
+    expect((e1.data as unknown as { loopSide?: string }).loopSide).toBeUndefined()
+    expect((e1.data as unknown as { loopLaneY?: number }).loopLaneY).toBeUndefined()
     const e2 = built.edges.find((e) => e.id === `${EDGE_PREFIX}e2`)!
-    expect((e2.data as unknown as { edgeType: string }).edgeType).toBe('loop_back')
-    expect((e2.data as unknown as { label: string }).label).toBe('rework')
+    const e2data = e2.data as unknown as {
+      edgeType: string
+      label: string
+      loopSide?: string | null
+      loopLaneY?: number | null
+    }
+    expect(e2data.edgeType).toBe('loop_back')
+    expect(e2data.label).toBe('rework')
+    // The first loop_back avoids the span (min top 0 from unpositioned d, max bottom 330 from b),
+    // so the bottom lane (358) is closer than the top lane (-28).
+    expect(e2.sourceHandle).toBe('bottom')
+    expect(e2.targetHandle).toBe('bottom')
+    expect(e2data.loopSide).toBe('bottom')
+    expect(e2data.loopLaneY).toBe(358)
     expect(built.edges.some((e) => e.id === `${EDGE_PREFIX}e3`)).toBe(false)
     expect(built.dangling.map((e) => e.id)).toEqual(['e3'])
     const e4 = built.edges.find((e) => e.id === `${EDGE_PREFIX}e4`)!
     expect((e4.data as unknown as { edgeType: string }).edgeType).toBe('conditional')
     expect((e4.data as unknown as { condition: string }).condition).toBe('retry')
     expect((e4.data as unknown as { broken: boolean }).broken).toBe(true)
+    expect(e4.sourceHandle).toBe('left')
+    expect(e4.targetHandle).toBe('right')
+    expect((e4.data as unknown as { loopSide?: string }).loopSide).toBeUndefined()
     expect(e4.className).toBe('cc-edge-broken')
     expect(built.edgeIds.has(`${EDGE_PREFIX}e1`)).toBe(true)
   })
@@ -270,6 +289,8 @@ describe('buildGhostElements', () => {
     expect((a.data as unknown as { change: string }).change).toBe('update')
     expect(ghost.edges.length).toBe(1)
     expect(ghost.edges[0]!.id).toBe(`ghost:${EDGE_PREFIX}e9`)
+    expect(ghost.edges[0]!.sourceHandle).toBe('out')
+    expect(ghost.edges[0]!.targetHandle).toBe('in')
     expect((ghost.edges[0]!.data as unknown as { ghost: boolean }).ghost).toBe(true)
     expect((ghost.edges[0]!.data as unknown as { edgeType: string }).edgeType).toBe('conditional')
   })
