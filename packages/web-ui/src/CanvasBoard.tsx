@@ -55,10 +55,8 @@ import { NODE_TYPES } from './nodes'
 import {
   arrangeNodesWithElk,
   boundingBox,
-  CANVAS_TOP_RESERVED,
   computeSnap,
   fitViewportFor,
-  fitZoomFor,
   focusViewportFor,
   padRect,
   pointInRect,
@@ -72,13 +70,18 @@ import {
   IconArrange,
   IconAt,
   IconCheck,
+  IconCursor,
   IconEye,
   IconFile,
   IconFit,
   IconGate,
+  IconGroup,
+  IconHand,
+  IconHelp,
   IconJump,
   IconLink,
   IconLock,
+  IconMap,
   IconMinus,
   IconPencil,
   IconPlus,
@@ -104,14 +107,20 @@ export interface CanvasBoardProps {
   ghostPreview: Preview | null
   /** True while a drawer/sheet overlays the canvas (hides the floating selection dock). */
   overlayOpen?: boolean
+  /** Lets the topbar phase chips drive the canvas viewport. */
+  phaseFocusRef?: React.MutableRefObject<((groupId: string) => void) | null>
 }
+
+type ToolMode = 'select' | 'pan'
+
 
 const EMPTY_GUIDES: AlignmentGuides = { vertical: [], horizontal: [] }
 const FIT_VIEW_OPTIONS = { padding: 0.16, maxZoom: 1.0, minZoom: 0.26 }
 /** Below this fit-all zoom a board opens focused on its first phase at a readable zoom. */
 const MIN_READABLE_FIT = 0.68
 const READABLE_FOCUS_ZOOM = 0.86
-const HINT_STORAGE_KEY = 'dsh-weaveflow:canvas-hint'
+const BOARD_TOP_PADDING = 20
+const HELP_CLOSE_SELECTOR = '.cc-help-pop, .cc-dock'
 
 const GHOST_SELECTOR = [
   '.react-flow__node',
@@ -121,9 +130,8 @@ const GHOST_SELECTOR = [
   '.react-flow__panel',
   '.cc-selection-bar',
   '.cc-context-menu',
-  '.cc-canvas-hud',
-  '.cc-phase-nav',
-  '.cc-canvas-hints',
+  '.cc-help-pop',
+  '.cc-dock',
   '.cc-connect-hint',
   '.cc-canvas-empty',
   '.cc-edge-defs',
@@ -146,14 +154,6 @@ interface PhaseInfo {
   done: number
   count: number
   lane: number
-}
-
-function readHintVisible(): boolean {
-  try {
-    return localStorage.getItem(HINT_STORAGE_KEY) !== '1'
-  } catch {
-    return true
-  }
 }
 
 /** Bounding box of the rendered graph in absolute flow coordinates. */
@@ -209,105 +209,6 @@ interface FlowInnerProps extends CanvasBoardProps {
   snapshot: BoardSnapshot
 }
 
-/* ------------------------------ zoom HUD -------------------------------- */
-
-function ZoomHud({
-  arranging,
-  onArrange,
-  onFit,
-  showMinimap,
-  onToggleMinimap,
-}: {
-  arranging: boolean
-  onArrange: () => void
-  onFit: () => void
-  showMinimap: boolean
-  onToggleMinimap: () => void
-}) {
-  const rf = useReactFlow()
-  const { zoom } = useViewport()
-  const pct = Math.max(5, Math.round((zoom || 1) * 100))
-  return (
-    <div className="cc-canvas-hud cc-canvas-hud-right" role="toolbar" aria-label="画布视图">
-      <div className="cc-zoom-group">
-        <button
-          type="button"
-          className="cc-hud-btn cc-hud-icon"
-          title="缩小"
-          aria-label="缩小"
-          onClick={() => {
-            void rf.zoomOut({ duration: 140 })
-          }}
-        >
-          <IconMinus size={14} />
-        </button>
-        <button
-          type="button"
-          className="cc-zoom-pct"
-          title="适应全部节点（F）"
-          aria-label={`当前缩放 ${pct}%，点击适应画布`}
-          onClick={onFit}
-        >
-          {pct}%
-        </button>
-        <button
-          type="button"
-          className="cc-hud-btn cc-hud-icon"
-          title="放大"
-          aria-label="放大"
-          onClick={() => {
-            void rf.zoomIn({ duration: 140 })
-          }}
-        >
-          <IconPlus size={14} />
-        </button>
-      </div>
-      <span className="cc-hud-sep" />
-      <button
-        type="button"
-        className="cc-hud-btn"
-        title="适应全部节点（F）"
-        onClick={onFit}
-      >
-        <IconFit size={14} />
-        <span>适应</span>
-      </button>
-      <button
-        type="button"
-        className="cc-hud-btn"
-        title="缩放到 100%"
-        onClick={() => {
-          void rf.zoomTo(1, { duration: 200 })
-        }}
-      >
-        1:1
-      </button>
-      <button
-        type="button"
-        className="cc-hud-btn"
-        title="自动整理全部节点（ELK 分层排布）"
-        aria-label="整理全部节点"
-        disabled={arranging}
-        onClick={onArrange}
-      >
-        {arranging ? <Spinner size={12} /> : <IconArrange size={14} />}
-        <span>整理</span>
-      </button>
-      <span className="cc-hud-sep" />
-      <button
-        type="button"
-        className={cn('cc-hud-btn cc-hud-icon', showMinimap && 'cc-hud-on')}
-        title={showMinimap ? '隐藏小地图' : '显示小地图'}
-        aria-label="切换小地图"
-        aria-pressed={showMinimap}
-        onClick={onToggleMinimap}
-      >
-        <IconEye size={14} />
-      </button>
-    </div>
-  )
-}
-
 /* --------------------------- far-zoom LOD watcher ------------------------ */
 
 function LodWatcher({ onChange }: { onChange: (far: boolean) => void }) {
@@ -319,42 +220,156 @@ function LodWatcher({ onChange }: { onChange: (far: boolean) => void }) {
   return null
 }
 
-/* ---------------------------- phase navigator ---------------------------- */
+/* ----------------------------- floating dock ----------------------------- */
 
-function PhaseNav({
-  phases,
-  activeId,
-  onFocus,
+function FloatingDock({
+  arranging,
+  onArrange,
+  onFit,
+  toolMode,
+  onToolMode,
+  onCreateNode,
+  onCreateGroup,
+  onCreateSticky,
+  showMinimap,
+  onToggleMinimap,
+  helpOpen,
+  onToggleHelp,
 }: {
-  phases: PhaseInfo[]
-  activeId: string | null
-  onFocus: (groupId: string) => void
+  arranging: boolean
+  onArrange: () => void
+  onFit: () => void
+  toolMode: ToolMode
+  onToolMode: (mode: ToolMode) => void
+  onCreateNode: () => void
+  onCreateGroup: () => void
+  onCreateSticky: () => void
+  showMinimap: boolean
+  onToggleMinimap: () => void
+  helpOpen: boolean
+  onToggleHelp: () => void
 }) {
-  if (phases.length === 0) return null
+  const rf = useReactFlow()
+  const { zoom } = useViewport()
+  const pct = Math.max(5, Math.round((zoom || 1) * 100))
   return (
-    <nav className="cc-phase-nav" aria-label="阶段导航">
-      {phases.map((phase) => (
+    <div className="cc-dock" role="toolbar" aria-label="画布工具">
+      <div className="cc-dock-group" role="group" aria-label="画布模式">
         <button
-          key={phase.id}
           type="button"
-          className={cn('cc-phase-chip', `cc-lane-${phase.lane}`, activeId === phase.id && 'cc-phase-chip-active')}
-          onClick={() => onFocus(phase.id)}
-          title={`${phase.label} · ${phase.count} 个节点，${phase.done} 个已完成（点击聚焦阶段）`}
+          className={cn('cc-dock-btn', toolMode === 'select' && 'cc-dock-btn-on')}
+          aria-pressed={toolMode === 'select'}
+          title="选择工具（V）：左键框选，拖动节点"
+          onClick={() => onToolMode('select')}
         >
-          <span className="cc-phase-dot" aria-hidden="true" />
-          <span className="cc-phase-label">{phase.label}</span>
-          <span className="cc-phase-count">
-            {phase.done}/{phase.count}
-          </span>
+          <IconCursor size={16} />
+          <span className="cc-dock-label">选择</span>
         </button>
-      ))}
-    </nav>
+        <button
+          type="button"
+          className={cn('cc-dock-btn', toolMode === 'pan' && 'cc-dock-btn-on')}
+          aria-pressed={toolMode === 'pan'}
+          title="抓手工具（H / 按住 Space）：左键平移画布"
+          onClick={() => onToolMode('pan')}
+        >
+          <IconHand size={16} />
+          <span className="cc-dock-label">抓手</span>
+        </button>
+      </div>
+      <span className="cc-dock-sep" />
+      <button type="button" className="cc-dock-btn cc-dock-primary" title="新建步骤节点（N）" onClick={onCreateNode}>
+        <IconPlus size={16} />
+        <span className="cc-dock-label">新建节点</span>
+      </button>
+      <button type="button" className="cc-dock-btn" title="新建分组（G）" onClick={onCreateGroup}>
+        <IconGroup size={16} />
+        <span className="cc-dock-label">新建分组</span>
+      </button>
+      <button type="button" className="cc-dock-btn" title="新建便签（S）" onClick={onCreateSticky}>
+        <IconSticky size={16} />
+        <span className="cc-dock-label">新建便签</span>
+      </button>
+      <span className="cc-dock-sep" />
+      <button
+        type="button"
+        className="cc-dock-btn"
+        title="一键整理：ELK 自动排布并保持分组结构"
+        aria-label="一键整理"
+        disabled={arranging}
+        onClick={onArrange}
+      >
+        {arranging ? <Spinner size={13} /> : <IconArrange size={16} />}
+        <span className="cc-dock-label">整理</span>
+      </button>
+      <span className="cc-dock-sep" />
+      <div className="cc-dock-group cc-dock-zoom" role="group" aria-label="缩放">
+        <button
+          type="button"
+          className="cc-dock-btn cc-dock-icon"
+          title="缩小"
+          aria-label="缩小"
+          onClick={() => {
+            void rf.zoomOut({ duration: 140 })
+          }}
+        >
+          <IconMinus size={15} />
+        </button>
+        <button
+          type="button"
+          className="cc-dock-zoom-pct"
+          title="缩放到 100%"
+          aria-label={`当前缩放 ${pct}%，点击重置为 100%`}
+          onClick={() => {
+            void rf.zoomTo(1, { duration: 180 })
+          }}
+        >
+          {pct}%
+        </button>
+        <button
+          type="button"
+          className="cc-dock-btn cc-dock-icon"
+          title="放大"
+          aria-label="放大"
+          onClick={() => {
+            void rf.zoomIn({ duration: 140 })
+          }}
+        >
+          <IconPlus size={15} />
+        </button>
+      </div>
+      <button type="button" className="cc-dock-btn" title="适应全部节点（F）" aria-label="适应视图" onClick={onFit}>
+        <IconFit size={15} />
+        <span className="cc-dock-label">适应</span>
+      </button>
+      <span className="cc-dock-sep" />
+      <button
+        type="button"
+        className={cn('cc-dock-btn cc-dock-icon', showMinimap && 'cc-dock-btn-on')}
+        title={showMinimap ? '隐藏小地图' : '显示小地图'}
+        aria-label="切换小地图"
+        aria-pressed={showMinimap}
+        onClick={onToggleMinimap}
+      >
+        <IconMap size={15} />
+      </button>
+      <button
+        type="button"
+        className={cn('cc-dock-btn cc-dock-icon', helpOpen && 'cc-dock-btn-on')}
+        title="画布快捷键与帮助（?）"
+        aria-label="画布操作帮助"
+        aria-haspopup="dialog"
+        aria-expanded={helpOpen}
+        onClick={onToggleHelp}
+      >
+        <IconHelp size={15} />
+      </button>
+    </div>
   )
 }
 
 /* ------------------------------- FlowInner ------------------------------- */
 
-function FlowInner({ store, state, panel, ghostPreview, snapshot, overlayOpen }: FlowInnerProps) {
+function FlowInner({ store, state, panel, ghostPreview, snapshot, overlayOpen, phaseFocusRef }: FlowInnerProps) {
   const rf = useReactFlow()
   const theme = useThemeMode()
   const palette = CANVAS_THEME[theme]
@@ -395,9 +410,8 @@ function FlowInner({ store, state, panel, ghostPreview, snapshot, overlayOpen }:
   const [arranging, setArranging] = useState(false)
   const [lodFar, setLodFar] = useState(false)
   const [showMinimap, setShowMinimap] = useState(true)
-  const [activePhaseId, setActivePhaseId] = useState<string | null>(null)
   const [helpOpen, setHelpOpen] = useState(false)
-  const [hintBar, setHintBar] = useState<boolean>(() => readHintVisible())
+  const [toolMode, setToolMode] = useState<ToolMode>('select')
   const wrapRef = useRef<HTMLDivElement | null>(null)
   const nodesRef = useRef<Node[]>([])
   const edgesRef = useRef<Edge[]>([])
@@ -532,36 +546,6 @@ function FlowInner({ store, state, panel, ghostPreview, snapshot, overlayOpen }:
     setNodes((prev) => markConnectSource(prev, connectFrom))
   }, [connectFrom])
 
-  /* ------------------------------ phases -------------------------------- */
-
-  const phases = useMemo<PhaseInfo[]>(() => {
-    const groups: GroupLayout[] = Array.isArray(snapshot.layout?.groups) ? [...snapshot.layout.groups] : []
-    groups.sort((a, b) => (a.x ?? 0) - (b.x ?? 0) || String(a.id).localeCompare(String(b.id)))
-    const summary = new Map((snapshot.nodes ?? []).map((n) => [n.id, n]))
-    const graphIds = (snapshot.graph?.nodes ?? (snapshot.nodes ?? []).map((n) => ({ id: n.id }))).map((n) => n.id)
-    return groups.map((group, index) => {
-      const members = graphIds.filter(
-        (id) => (snapshot.layout?.nodes?.[id]?.group_id ?? summary.get(id)?.group_id ?? null) === group.id,
-      )
-      const done = members.filter((id) => summary.get(id)?.status === 'done').length
-      return {
-        id: group.id,
-        label: group.label || group.id,
-        x: group.x ?? 0,
-        y: group.y ?? 0,
-        width: group.width || 330,
-        height: group.height || 320,
-        done,
-        count: members.length,
-        lane: ((index % 10) + 10) % 10,
-      }
-    })
-  }, [snapshot])
-
-  useEffect(() => {
-    setActivePhaseId((prev) => (prev && phases.some((p) => p.id === prev) ? prev : (phases[0]?.id ?? null)))
-  }, [phases])
-
   /* --------------------------- initial framing --------------------------- */
 
   const initialViewport = useMemo<Viewport | undefined>(() => {
@@ -589,7 +573,7 @@ function FlowInner({ store, state, panel, ghostPreview, snapshot, overlayOpen }:
             const r = currentWrap.getBoundingClientRect()
             if (r.width >= 60 && r.height >= 60) {
               void rf.setViewport(
-                fitViewportFor(current, { width: r.width, height: r.height }, { padding: 0.16, topReserved: CANVAS_TOP_RESERVED, maxZoom: 1 }),
+                fitViewportFor(current, { width: r.width, height: r.height }, { padding: 0.16, topReserved: BOARD_TOP_PADDING, maxZoom: 1 }),
                 { duration: 0 },
               )
               return
@@ -616,7 +600,7 @@ function FlowInner({ store, state, panel, ghostPreview, snapshot, overlayOpen }:
       focusedOnceRef.current = true
       const container = { width: rect.width, height: rect.height }
       const box = contentBoxOf(built.nodes)
-      const zoomFit = box ? fitZoomFor(box, container) : 1
+      const zoomFit = box ? fitViewportFor(box, container, { padding: 0.16, topReserved: BOARD_TOP_PADDING, maxZoom: 1 }).zoom : 1
 
       try {
         if (initialViewport) {
@@ -626,7 +610,7 @@ function FlowInner({ store, state, panel, ghostPreview, snapshot, overlayOpen }:
             void rf.setViewport(
               {
                 x: Math.round(16 - box.x * READABLE_FOCUS_ZOOM),
-                y: Math.round(CANVAS_TOP_RESERVED - box.y * READABLE_FOCUS_ZOOM),
+                y: Math.round(BOARD_TOP_PADDING - box.y * READABLE_FOCUS_ZOOM),
                 zoom: READABLE_FOCUS_ZOOM,
               },
               { duration: 0 },
@@ -637,8 +621,8 @@ function FlowInner({ store, state, panel, ghostPreview, snapshot, overlayOpen }:
           return
         }
         // No saved viewport: small boards fit as before; large boards open at a
-        // readable zoom anchored to the top-left of the board (below the HUD and
-        // phase navigator), with the minimap providing the overview.
+        // readable zoom anchored to the top-left of the board, with the minimap
+        // providing the overview.
         if (zoomFit >= MIN_READABLE_FIT) {
           fitLater()
           return
@@ -647,7 +631,7 @@ function FlowInner({ store, state, panel, ghostPreview, snapshot, overlayOpen }:
           void rf.setViewport(
             {
               x: Math.round(16 - box.x * READABLE_FOCUS_ZOOM),
-              y: Math.round(CANVAS_TOP_RESERVED - box.y * READABLE_FOCUS_ZOOM),
+              y: Math.round(BOARD_TOP_PADDING - box.y * READABLE_FOCUS_ZOOM),
               zoom: READABLE_FOCUS_ZOOM,
             },
             { duration: 0 },
@@ -668,25 +652,32 @@ function FlowInner({ store, state, panel, ghostPreview, snapshot, overlayOpen }:
 
   const focusPhase = useCallback(
     (groupId: string) => {
-      setActivePhaseId(groupId)
       const group = snapRef.current.layout.groups.find((g) => g.id === groupId)
       const rect = wrapRef.current?.getBoundingClientRect()
       if (!group || !rect) return
       const vp = focusViewportFor(
         { x: group.x ?? 0, y: group.y ?? 0, width: group.width || 330, height: group.height || 320 },
         { width: rect.width, height: rect.height },
-        { zoom: READABLE_FOCUS_ZOOM },
+        { zoom: READABLE_FOCUS_ZOOM, topReserved: BOARD_TOP_PADDING },
       )
       void rf.setViewport(vp, { duration: 480 })
     },
     [rf],
   )
 
+  useEffect(() => {
+    if (!phaseFocusRef) return
+    phaseFocusRef.current = focusPhase
+    return () => {
+      if (phaseFocusRef.current === focusPhase) phaseFocusRef.current = null
+    }
+  }, [phaseFocusRef, focusPhase])
+
   const fitAll = useCallback(() => {
     const rect = wrapRef.current?.getBoundingClientRect()
     const box = contentBoxOf(built.nodes)
     if (rect && box && rect.width >= 60 && rect.height >= 60) {
-      const vp = fitViewportFor(box, { width: rect.width, height: rect.height }, { padding: 0.16, topReserved: CANVAS_TOP_RESERVED, maxZoom: 1 })
+      const vp = fitViewportFor(box, { width: rect.width, height: rect.height }, { padding: 0.16, topReserved: BOARD_TOP_PADDING, maxZoom: 1 })
       void rf.setViewport(vp, { duration: 180 })
       return
     }
@@ -973,6 +964,35 @@ function FlowInner({ store, state, panel, ghostPreview, snapshot, overlayOpen }:
     return { x: Math.round(point.x), y: Math.round(point.y) }
   }, [rf])
 
+  const createNodeAtCenter = useCallback(() => {
+    panel.createStepAt(viewportCenterFlow(), 'step')
+  }, [panel, viewportCenterFlow])
+
+  const createStickyAtCenter = useCallback(() => {
+    panel.createStickyAt(viewportCenterFlow())
+  }, [panel, viewportCenterFlow])
+
+  const createGroupAtCenter = useCallback(() => {
+    const pos = viewportCenterFlow()
+    const groupId = randomId('grp', 6)
+    void store.patch(
+      [
+        {
+          op: 'add_group',
+          group: {
+            id: groupId,
+            label: '新分组',
+            x: Math.round(pos.x - 115),
+            y: Math.round(pos.y - 95),
+            width: 520,
+            height: 340,
+          },
+        },
+      ],
+      { successToast: '已新建分组（拖动节点进入，双击标题重命名）' },
+    )
+  }, [store, viewportCenterFlow])
+
   const handleDoubleClick = useCallback(
     (event: React.MouseEvent) => {
       const target = event.target as Element | null
@@ -1040,29 +1060,6 @@ function FlowInner({ store, state, panel, ghostPreview, snapshot, overlayOpen }:
     if (el) el.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true, view: window }))
   }, [])
 
-  const openCreateMenuFromButton = useCallback(
-    (event: React.MouseEvent<HTMLButtonElement>) => {
-      event.stopPropagation()
-      if (menu?.kind === 'create') {
-        setMenu(null)
-        return
-      }
-      const wrapRect = wrapRef.current?.getBoundingClientRect()
-      const btnRect = event.currentTarget.getBoundingClientRect()
-      setMenu({
-        kind: 'create',
-        ...(wrapRect
-          ? {
-              x: Math.max(8, Math.min(btnRect.left - wrapRect.left, wrapRect.width - 232)),
-              y: Math.max(8, Math.min(btnRect.bottom - wrapRect.top + 8, wrapRect.height - 196)),
-            }
-          : { x: 12, y: 48 }),
-        flow: viewportCenterFlow(),
-      })
-    },
-    [menu, viewportCenterFlow],
-  )
-
   useEffect(() => {
     if (!menu) return
     const onDown = (event: MouseEvent) => {
@@ -1087,6 +1084,11 @@ function FlowInner({ store, state, panel, ghostPreview, snapshot, overlayOpen }:
           setConnectFrom(null)
           return
         }
+        if (helpOpen) {
+          event.stopPropagation()
+          setHelpOpen(false)
+          return
+        }
       }
       if (isEditableTarget(event.target)) return
       if (event.metaKey || event.ctrlKey || event.altKey) return
@@ -1100,17 +1102,18 @@ function FlowInner({ store, state, panel, ghostPreview, snapshot, overlayOpen }:
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [menu, rf, fitAll])
+  }, [menu, helpOpen, rf, fitAll])
 
-  const dismissHints = useCallback(() => {
-    setHelpOpen(false)
-    setHintBar(false)
-    try {
-      localStorage.setItem(HINT_STORAGE_KEY, '1')
-    } catch {
-      /* ignore */
+  useEffect(() => {
+    if (!helpOpen) return
+    const onDown = (event: MouseEvent) => {
+      const target = event.target as Element | null
+      if (target && typeof target.closest === 'function' && target.closest(HELP_CLOSE_SELECTOR)) return
+      setHelpOpen(false)
     }
-  }, [])
+    document.addEventListener('mousedown', onDown, true)
+    return () => document.removeEventListener('mousedown', onDown, true)
+  }, [helpOpen])
 
   /* ----------------------------- canvas tools --------------------------- */
 
@@ -1364,10 +1367,10 @@ function FlowInner({ store, state, panel, ghostPreview, snapshot, overlayOpen }:
         fitViewOptions={FIT_VIEW_OPTIONS}
         minZoom={0.2}
         maxZoom={2.5}
-        panOnDrag
+        panOnDrag={toolMode === 'pan' ? true : [1]}
         panOnScroll={false}
         panActivationKeyCode="Space"
-        selectionOnDrag={false}
+        selectionOnDrag={toolMode === 'select'}
         selectionKeyCode="Shift"
         selectionMode={SelectionMode.Partial}
         multiSelectionKeyCode="Shift"
@@ -1437,45 +1440,62 @@ function FlowInner({ store, state, panel, ghostPreview, snapshot, overlayOpen }:
         </defs>
       </svg>
 
-      {/* ------------------------------ HUD ------------------------------ */}
-      <div className="cc-canvas-hud cc-canvas-hud-left" role="toolbar" aria-label="画布新建">
-        <button
-          type="button"
-          className="cc-hud-btn cc-hud-primary cc-create-btn"
-          title="新建节点 / 审批门 / 便签 / 链接 .md（在视图中心创建）"
-          aria-haspopup="menu"
-          aria-expanded={menu?.kind === 'create'}
-          onClick={openCreateMenuFromButton}
+      {/* ------------------------------- help pop ------------------------------- */}
+      {helpOpen ? (
+        <div
+          className="cc-help-pop cc-help-pop-dock"
+          role="dialog"
+          aria-label="画布快捷键与帮助"
+          onMouseDown={(event) => event.stopPropagation()}
         >
-          <IconPlus size={15} />
-          <span>新建</span>
-          <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true" className="cc-hud-caret">
-            <path d="M2 3.6L5 6.6L8 3.6" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
-          </svg>
-        </button>
-        <button
-          type="button"
-          className={cn('cc-hud-btn cc-hud-icon cc-hud-help', helpOpen && 'cc-hud-on')}
-          title="画布操作帮助（?）"
-          aria-label="画布操作帮助"
-          aria-expanded={helpOpen}
-          onClick={() => setHelpOpen((v) => !v)}
-        >
-          ?
-        </button>
-      </div>
+          <div className="cc-help-head">
+            <span className="cc-help-title">画布快捷键</span>
+            <button
+              type="button"
+              className="cc-help-close"
+              aria-label="关闭帮助"
+              title="关闭"
+              onClick={() => setHelpOpen(false)}
+            >
+              <IconX size={13} />
+            </button>
+          </div>
+          <div className="cc-help-grid">
+            <div className="cc-help-row"><kbd>V</kbd><span>选择工具 · 左键拖动框选</span></div>
+            <div className="cc-help-row"><kbd>H</kbd><span>抓手工具 · 左键拖动平移</span></div>
+            <div className="cc-help-row"><kbd>Space</kbd><span>按住临时平移画布</span></div>
+            <div className="cc-help-row"><kbd>N</kbd><span>在视图中心新建节点</span></div>
+            <div className="cc-help-row"><kbd>G</kbd><span>新建分组</span></div>
+            <div className="cc-help-row"><kbd>S</kbd><span>新建便签</span></div>
+            <div className="cc-help-row"><kbd>Delete</kbd><span>删除所选（带确认）</span></div>
+            <div className="cc-help-row"><kbd>Ctrl/⌘ D</kbd><span>复制所选节点</span></div>
+            <div className="cc-help-row"><kbd>方向键</kbd><span>微调位置 · Shift 步进 10px</span></div>
+            <div className="cc-help-row"><kbd>Ctrl/⌘ Z</kbd><span>撤销 · Shift 重做</span></div>
+            <div className="cc-help-row"><kbd>F</kbd><span>适应全部节点</span></div>
+            <div className="cc-help-row"><kbd>双击 / 右键</kbd><span>空白处新建节点、分组、便签</span></div>
+            <div className="cc-help-row"><kbd>双击卡片</kbd><span>查看详情 · 双击标题改名</span></div>
+            <div className="cc-help-row"><kbd>拖拽连接桩</kbd><span>拖到空白处松手，新建节点并连线</span></div>
+          </div>
+          <div className="cc-help-foot">滚轮缩放 · 拖动节点进出分组 · 选中节点使用上方快捷栏</div>
+        </div>
+      ) : null}
 
-      <ZoomHud
+      <FloatingDock
         arranging={arranging}
         onArrange={() => {
           void arrangeAll()
         }}
         onFit={fitAll}
+        toolMode={toolMode}
+        onToolMode={setToolMode}
+        onCreateNode={createNodeAtCenter}
+        onCreateGroup={createGroupAtCenter}
+        onCreateSticky={createStickyAtCenter}
         showMinimap={showMinimap}
-        onToggleMinimap={() => setShowMinimap((v) => !v)}
+        onToggleMinimap={() => setShowMinimap((value) => !value)}
+        helpOpen={helpOpen}
+        onToggleHelp={() => setHelpOpen((value) => !value)}
       />
-
-      {phases.length > 0 && !connectFrom ? <PhaseNav phases={phases} activeId={activePhaseId ?? phases[0]?.id ?? null} onFocus={focusPhase} /> : null}
 
       {connectFrom ? (
         <div className="cc-connect-hint" role="status">
@@ -1497,7 +1517,7 @@ function FlowInner({ store, state, panel, ghostPreview, snapshot, overlayOpen }:
               <CanvasIcon size={28} />
             </div>
             <div className="cc-canvas-empty-title">这张画板还是空的</div>
-            <div className="cc-canvas-empty-desc">双击画布空白处、右键单击，或点击左上角「+ 新建」开始：</div>
+            <div className="cc-canvas-empty-desc">双击画布空白处、右键单击，或用底部工具坞新建：</div>
             <div className="cc-canvas-empty-actions">
               <button type="button" className="cc-btn cc-btn-primary cc-btn-sm" onClick={() => panel.createStepAt(viewportCenterFlow(), 'step')}>
                 <IconPlus size={13} />
@@ -1517,81 +1537,6 @@ function FlowInner({ store, state, panel, ghostPreview, snapshot, overlayOpen }:
               </button>
             </div>
           </div>
-        </div>
-      ) : null}
-
-      {!helpOpen && hintBar && !connectFrom && !selectionBar && (built.nodes.length > 0 || built.edges.length > 0) ? (
-        <div className="cc-canvas-hintbar" role="note" aria-label="画布操作提示">
-          <span className="cc-hintbar-items">
-            <span>
-              <kbd>左键拖动</kbd> 平移
-            </span>
-            <span>
-              <kbd>滚轮</kbd> 缩放
-            </span>
-            <span>
-              <kbd>Shift</kbd> 框选
-            </span>
-            <span>
-              <kbd>双击 / 右键</kbd> 新建
-            </span>
-            <span>
-              <kbd>双击卡片</kbd> 详情
-            </span>
-          </span>
-          <button type="button" className="cc-hintbar-more" onClick={() => setHelpOpen(true)}>
-            更多快捷键
-          </button>
-          <button type="button" className="cc-hintbar-close" aria-label="关闭操作提示" title="关闭操作提示" onClick={dismissHints}>
-            ×
-          </button>
-        </div>
-      ) : null}
-
-      {helpOpen ? (
-        <div className="cc-canvas-hints" role="note" aria-label="画布操作提示">
-          <div className="cc-hints-head">
-            <span>画布操作</span>
-            <button type="button" className="cc-hints-close" onClick={dismissHints} title="关闭提示；之后可点击「?」重新打开">
-              知道了
-            </button>
-          </div>
-          <ul className="cc-hints-list">
-            <li>
-              <kbd>左键拖动空白</kbd>
-              <span>平移画布（<kbd>Space</kbd> + 拖动亦可）</span>
-            </li>
-            <li>
-              <kbd>滚轮</kbd>
-              <span>缩放画布</span>
-            </li>
-            <li>
-              <kbd>Shift</kbd>
-              <span>+ 拖动框选多个节点，+ 单击加选</span>
-            </li>
-            <li>
-              <kbd>双击 / 右键空白</kbd>
-              <span>新建步骤、审批门、便签</span>
-            </li>
-            <li>
-              <kbd>拖动节点边缘圆点</kbd>
-              <span>或选中后点「连线」再点目标</span>
-            </li>
-            <li>
-              <kbd>单击节点</kbd>
-              <span>选中 ·</span>
-              <kbd>双击节点</kbd>
-              <span>查看详情 · 双击标题改名</span>
-            </li>
-            <li>
-              <kbd>Ctrl/⌘+Z</kbd>
-              <span>撤销 ·</span>
-              <kbd>Ctrl/⌘+Shift+Z</kbd>
-              <span>重做 ·</span>
-              <kbd>F</kbd>
-              <span>适应画布</span>
-            </li>
-          </ul>
         </div>
       ) : null}
 

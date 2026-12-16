@@ -17,15 +17,10 @@ import type { CardNodeData, GhostNodeData, GroupNodeData, StickyNodeData } from 
 import {
   IconAlert,
   IconArtifact,
-  IconBell,
   IconChevronDown,
   IconChevronRight,
-  IconCheck,
   IconLock,
-  IconMessage,
   IconProposals,
-  IconUser,
-  IconX,
   KindGlyph,
 } from './icons'
 import { SafeImage } from './ui'
@@ -40,6 +35,12 @@ function gateModeLabel(mode?: string): string {
 function reviewVerdict(review: CardNodeData['node']['review']): 'pass' | 'fail' | 'info' | null {
   if (!review || review.kind !== 'review') return null
   return review.verdict ?? null
+}
+
+function verdictLabel(verdict: 'pass' | 'fail' | 'info'): string {
+  if (verdict === 'pass') return '通过'
+  if (verdict === 'fail') return '驳回'
+  return '评审'
 }
 
 function stop(event: React.SyntheticEvent): void {
@@ -90,10 +91,19 @@ export const CardNode = memo(function CardNode(props: NodeProps) {
   const isDegraded = node.degraded
   const cover = showThumbs ? node.cover : null
   const extraImages = Math.max(0, (node.outputs?.length ?? 0) - (cover ? 1 : 0))
-  const showReviewLens = lens === 'review'
-  const firstIssue = node.issues && node.issues.length > 0 ? node.issues[0]! : null
+  const issues = node.issues ?? []
+  const firstIssue = issues.length > 0 ? issues[0]! : null
+  const issueDetails = issues.map((issue) => (issue.line ? `第 ${issue.line} 行：` : '') + issue.message).join('\n')
   const link = node.board_link
   const gateMode = kind === 'gate' ? gateModeLabel(node.gate_mode) : null
+  const ownerDetail = node.owner_role ? `角色 ${node.owner_role}` : node.owner_session ?? ''
+  const footTitle = [
+    `状态：${statusLabel(status)}`,
+    data.ownerLabel ? `负责：${data.ownerLabel}` : null,
+    gateMode ? `审批：${gateMode}` : null,
+  ]
+    .filter((part): part is string => Boolean(part))
+    .join(' · ')
 
   return (
     <div
@@ -169,65 +179,7 @@ export const CardNode = memo(function CardNode(props: NodeProps) {
                 {node.title || node.id}
               </span>
             )}
-            <span className="cc-status-pill" title={`状态：${statusLabel(status)}`}>
-              <span className="cc-status-dot" />
-              {statusLabel(status)}
-            </span>
           </div>
-
-          <div className="cc-card-meta">
-            {data.ownerLabel ? (
-              <span className="cc-owner-badge" title={`负责：${node.owner_role ? `角色 ${node.owner_role}` : node.owner_session ?? ''}`}>
-                <IconUser size={11} />
-                {data.ownerLabel}
-              </span>
-            ) : null}
-            {gateMode ? <span className="cc-meta-chip cc-gate-mode">{gateMode}</span> : null}
-            {node.frozen ? (
-              <span className="cc-badge cc-badge-frozen" title={node.frozen_by ? `冻结来源：${node.frozen_by}` : '已冻结'}>
-                <IconLock size={11} />
-                冻结
-              </span>
-            ) : null}
-            {node.pending_proposals > 0 ? (
-              <span className="cc-badge cc-badge-proposal" title={`${node.pending_proposals} 条待审提议`}>
-                <IconProposals size={11} />
-                待审 {node.pending_proposals}
-              </span>
-            ) : null}
-            {showReviewLens && node.notes_count > 0 ? (
-              <span className="cc-badge cc-badge-notes" title={`${node.notes_count} 条批注`}>
-                <IconMessage size={11} />
-                {node.notes_count}
-              </span>
-            ) : null}
-            {showReviewLens && node.has_directives ? (
-              <span className="cc-badge cc-badge-directive" title="含人工指令">
-                <IconBell size={11} />
-                指令
-              </span>
-            ) : null}
-            {verdict ? (
-              <span className={cn('cc-badge', `cc-badge-verdict-${verdict}`)} title="最新评审结论">
-                {verdict === 'pass' ? <IconCheck size={11} /> : verdict === 'fail' ? <IconX size={11} /> : <IconMessage size={11} />}
-                {verdict === 'pass' ? '通过' : verdict === 'fail' ? '驳回' : '评审'}
-              </span>
-            ) : null}
-            {isMissing ? (
-              <span className="cc-badge cc-badge-danger" title="源文件缺失">
-                <IconAlert size={11} />
-                断链
-              </span>
-            ) : null}
-            {isDegraded && !isMissing ? (
-              <span className="cc-badge cc-badge-warn" title="解析降级">
-                <IconAlert size={11} />
-                降级
-              </span>
-            ) : null}
-          </div>
-
-          {node.summary ? <div className="cc-card-summary">{node.summary}</div> : null}
 
           {kind === 'board_link' ? (
             <button
@@ -246,7 +198,7 @@ export const CardNode = memo(function CardNode(props: NodeProps) {
                     {link.missing ? '子画板缺失' : `${link.done}/${link.total} 完成`}
                     {link.paused ? ' · 已暂停' : ''}
                   </span>
-                  <span className="cc-board-progress-track">
+                  <span className="cc-board-progress-track" aria-hidden="true">
                     <span
                       className="cc-board-progress-bar"
                       style={{ width: `${link.total > 0 ? Math.min(100, Math.round((link.done / link.total) * 100)) : 0}%` }}
@@ -258,6 +210,32 @@ export const CardNode = memo(function CardNode(props: NodeProps) {
               )}
             </button>
           ) : null}
+
+          <div className="cc-card-foot" title={footTitle || undefined}>
+            <span className="cc-status-pill" title={`状态：${statusLabel(status)}`}>
+              <span className="cc-status-dot" />
+              {statusLabel(status)}
+            </span>
+            {node.frozen ? (
+              <span
+                className="cc-card-ind cc-ind-frozen"
+                title={node.frozen_by ? `已冻结 · ${node.frozen_by}` : '已冻结'}
+              >
+                <IconLock size={11} />
+              </span>
+            ) : null}
+            {node.pending_proposals > 0 ? (
+              <span className="cc-card-ind cc-ind-proposal" title={`${node.pending_proposals} 条待审提议`}>
+                <IconProposals size={11} />
+                {node.pending_proposals}
+              </span>
+            ) : null}
+            {isMissing || isDegraded ? (
+              <span className="cc-card-ind cc-ind-warn" title={isMissing ? '源文件缺失' : '解析降级'}>
+                <IconAlert size={11} />
+              </span>
+            ) : null}
+          </div>
         </div>
 
         {cover ? (
@@ -278,13 +256,112 @@ export const CardNode = memo(function CardNode(props: NodeProps) {
         ) : null}
       </div>
 
+      <div className="cc-card-hoverinfo" aria-hidden="true">
+        <div className="cc-hover-title">{node.title || node.id}</div>
+        {node.summary ? (
+          <div className="cc-hover-summary" title={node.summary}>
+            {node.summary}
+          </div>
+        ) : null}
+        {data.ownerLabel || ownerDetail ? (
+          <div className="cc-hover-row">
+            <span className="cc-hover-label">负责人</span>
+            <span className="cc-hover-value" title={ownerDetail ? `负责：${ownerDetail}` : undefined}>
+              {data.ownerLabel || ownerDetail}
+            </span>
+          </div>
+        ) : null}
+        {gateMode ? (
+          <div className="cc-hover-row">
+            <span className="cc-hover-label">审批</span>
+            <span className="cc-hover-value" title={`审批方式：${gateMode}`}>
+              {gateMode}
+            </span>
+          </div>
+        ) : null}
+        {node.frozen ? (
+          <div className="cc-hover-row">
+            <span className="cc-hover-label">冻结</span>
+            <span className="cc-hover-value">{node.frozen_by ? `已冻结 · ${node.frozen_by}` : '已冻结'}</span>
+          </div>
+        ) : null}
+        {node.pending_proposals > 0 ? (
+          <div className="cc-hover-row">
+            <span className="cc-hover-label">待审提议</span>
+            <span className="cc-hover-value">{node.pending_proposals} 条</span>
+          </div>
+        ) : null}
+        {verdict ? (
+          <div className="cc-hover-row">
+            <span className="cc-hover-label">评审</span>
+            <span className="cc-hover-value">{verdictLabel(verdict)}</span>
+          </div>
+        ) : null}
+        {node.notes_count > 0 ? (
+          <div className="cc-hover-row">
+            <span className="cc-hover-label">批注</span>
+            <span className="cc-hover-value">{node.notes_count} 条</span>
+          </div>
+        ) : null}
+        {node.has_directives ? (
+          <div className="cc-hover-row">
+            <span className="cc-hover-label">指令</span>
+            <span className="cc-hover-value">含人工指令</span>
+          </div>
+        ) : null}
+        {node.tags && node.tags.length > 0 ? (
+          <div className="cc-hover-row">
+            <span className="cc-hover-label">标签</span>
+            <span className="cc-hover-value">{node.tags.map((tag) => `#${tag}`).join(' ')}</span>
+          </div>
+        ) : null}
+        {node.source ? (
+          <div className="cc-hover-row">
+            <span className="cc-hover-label">源文件</span>
+            <span className="cc-hover-value" title={node.source}>
+              {node.source}
+            </span>
+          </div>
+        ) : null}
+        {link ? (
+          <div className="cc-hover-row">
+            <span className="cc-hover-label">子画板</span>
+            <span className="cc-hover-value">
+              {link.missing
+                ? `缺失${link.title ? `：${link.title}` : node.target_board ? `：${node.target_board}` : ''}`
+                : `${link.title || node.target_board || link.board_id} · ${link.done}/${link.total} 完成${link.paused ? ' · 已暂停' : ''}`}
+            </span>
+          </div>
+        ) : kind === 'board_link' && node.target_board ? (
+          <div className="cc-hover-row">
+            <span className="cc-hover-label">子画板</span>
+            <span className="cc-hover-value">{node.target_board}</span>
+          </div>
+        ) : null}
+        {isMissing ? (
+          <div className="cc-hover-row">
+            <span className="cc-hover-label">异常</span>
+            <span className="cc-hover-value" title={node.source || undefined}>
+              源文件缺失{node.source ? `：${node.source}` : ''}
+            </span>
+          </div>
+        ) : isDegraded ? (
+          <div className="cc-hover-row">
+            <span className="cc-hover-label">异常</span>
+            <span className="cc-hover-value" title={issueDetails || undefined}>
+              {issueDetails || 'front matter 解析失败'}
+            </span>
+          </div>
+        ) : null}
+      </div>
+
       {isMissing ? (
-        <div className="cc-card-warning cc-warning-missing">
+        <div className="cc-card-warning cc-warning-missing" title={node.source ? `源文件缺失：${node.source}` : '源文件缺失'}>
           <IconAlert size={12} />
           <span>源文件缺失{node.source ? `：${truncate(node.source, 42)}` : ''}</span>
         </div>
       ) : isDegraded ? (
-        <div className="cc-card-warning cc-warning-degraded" title={node.issues.map((i) => (i.line ? `第 ${i.line} 行：` : '') + i.message).join('\n')}>
+        <div className="cc-card-warning cc-warning-degraded" title={issueDetails || 'front matter 解析失败'}>
           <IconAlert size={12} />
           <span>
             {firstIssue
@@ -293,10 +370,6 @@ export const CardNode = memo(function CardNode(props: NodeProps) {
           </span>
         </div>
       ) : null}
-
-      <span className="cc-card-open-hint" aria-hidden="true">
-        双击查看详情
-      </span>
     </div>
   )
 })
@@ -433,6 +506,43 @@ export const GroupNode = memo(function GroupNode(props: NodeProps) {
 
 /* -------------------------------- Sticky ------------------------------- */
 
+const STICKY_TONE_COUNT = 4
+const STICKY_DARK_INK = '#1f2937'
+const STICKY_LIGHT_INK = '#fffdf5'
+
+/** Deterministic paper tone (0-3) for stickies without an explicit color. */
+function stickyTone(noteId: string): number {
+  let hash = 0
+  for (let index = 0; index < noteId.length; index += 1) {
+    hash = (Math.imul(hash, 31) + noteId.charCodeAt(index)) >>> 0
+  }
+  return hash % STICKY_TONE_COUNT
+}
+
+/** Parse #rgb / #rrggbb / #rrggbbaa into RGB channels; null when not a hex color. */
+function parseHexColor(color: string): [number, number, number] | null {
+  const value = color.trim().replace(/^#/, '')
+  if (!/^(?:[0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(value)) return null
+  const hex = value.length === 3 ? value.split('').map((part) => part + part).join('') : value.slice(0, 6)
+  return [
+    Number.parseInt(hex.slice(0, 2), 16),
+    Number.parseInt(hex.slice(2, 4), 16),
+    Number.parseInt(hex.slice(4, 6), 16),
+  ]
+}
+
+/** Pick a readable ink for a hex background using WCAG relative luminance. */
+function readableInk(color: string): string | null {
+  const rgb = parseHexColor(color)
+  if (!rgb) return null
+  const [r, g, b] = rgb.map((channel) => {
+    const value = channel / 255
+    return value <= 0.03928 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4
+  }) as [number, number, number]
+  const luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b
+  return luminance > 0.5 ? STICKY_DARK_INK : STICKY_LIGHT_INK
+}
+
 export const StickyNode = memo(function StickyNode(props: NodeProps) {
   const data = props.data as unknown as StickyNodeData
   const { actions } = data
@@ -459,10 +569,25 @@ export const StickyNode = memo(function StickyNode(props: NodeProps) {
     setDraft(data.text)
   }
 
+  const customColor = data.color && data.color.trim() ? data.color.trim() : null
+  const ink = customColor ? readableInk(customColor) : null
+  const stickyStyle = customColor
+    ? ({
+        '--cc-sticky-bg': customColor,
+        '--cc-sticky-tint': customColor,
+        ...(ink ? { '--cc-sticky-ink': ink } : {}),
+      } as React.CSSProperties)
+    : undefined
+
   return (
     <div
-      className={cn('cc-sticky', !data.text && 'cc-sticky-empty', props.selected && 'cc-sticky-selected')}
-      style={data.color ? ({ '--cc-sticky-tint': data.color } as React.CSSProperties) : undefined}
+      className={cn(
+        'cc-sticky',
+        !customColor && `cc-sticky-tone-${stickyTone(data.noteId)}`,
+        !data.text && 'cc-sticky-empty',
+        props.selected && 'cc-sticky-selected',
+      )}
+      style={stickyStyle}
     >
       <NodeResizer
         isVisible={Boolean(props.selected)}
@@ -476,7 +601,6 @@ export const StickyNode = memo(function StickyNode(props: NodeProps) {
           actions.endInteraction()
         }}
       />
-      <span className="cc-sticky-bar" aria-hidden="true" />
       {editing ? (
         <textarea
           ref={textRef}

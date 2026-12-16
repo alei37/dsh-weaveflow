@@ -401,6 +401,6 @@ describe('reference helpers', () => {
 
 describe('defaults', () => {
   it('card width default is stable for templates', () => {
-    expect(CARD_DEFAULT_WIDTH).toBe(260)
+    expect(CARD_DEFAULT_WIDTH).toBe(280)
   })
 })

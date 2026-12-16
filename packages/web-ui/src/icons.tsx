@@ -509,3 +509,68 @@ export function IconCrosshair(props: IconProps) {
     </Glyph>
   )
 }
+
+export function IconCursor(props: IconProps) {
+  return (
+    <Glyph {...props}>
+      <path d="M5.5 3.5l13.5 7.6-6 1.5-2.6 5.9z" />
+    </Glyph>
+  )
+}
+
+export function IconHand(props: IconProps) {
+  return (
+    <Glyph {...props}>
+      <path d="M8 12.5V5.2a1.5 1.5 0 0 1 3 0v5.1" />
+      <path d="M11 10.3V4a1.5 1.5 0 0 1 3 0v6.3" />
+      <path d="M14 10.6V5.8a1.5 1.5 0 0 1 3 0V13c0 4.1-2.4 7-6.2 7-2.2 0-3.7-1-4.8-2.9L4.4 13c-.6-1.2.8-2.4 1.9-1.5L8 13" />
+    </Glyph>
+  )
+}
+
+export function IconMap(props: IconProps) {
+  return (
+    <Glyph {...props}>
+      <rect x="3" y="5" width="18" height="14" rx="3" />
+      <path d="M9 5v14M15 5v14M3 9.5h18M3 14.5h18" />
+    </Glyph>
+  )
+}
+
+export function IconSvg(props: IconProps) {
+  return (
+    <Glyph {...props}>
+      <rect x="3" y="3" width="18" height="18" rx="4" />
+      <circle cx="8.2" cy="8.2" r="1.5" />
+      <path d="M3.5 16.2l4.4-4.4 3.4 3.4 2.4-2.4 6 6" />
+    </Glyph>
+  )
+}
+
+export function IconLayers(props: IconProps) {
+  return (
+    <Glyph {...props}>
+      <path d="M12 3l9 5-9 5-9-5 9-5z" />
+      <path d="M3.5 12.4l8.5 4.7 8.5-4.7" />
+      <path d="M3.5 16.4l8.5 4.7 8.5-4.7" />
+    </Glyph>
+  )
+}
+
+export function IconCode(props: IconProps) {
+  return (
+    <Glyph {...props}>
+      <path d="M8.5 8l-4 4 4 4M15.5 8l4 4-4 4M13.4 5l-2.8 14" />
+    </Glyph>
+  )
+}
+
+export function IconSave(props: IconProps) {
+  return (
+    <Glyph {...props}>
+      <path d="M5 3h11l3 3v15H5z" />
+      <path d="M8 3v6h7V3" />
+      <path d="M8 21v-7h8v7" />
+    </Glyph>
+  )
+}

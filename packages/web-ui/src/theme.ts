@@ -1,11 +1,63 @@
-/** Theme detection (DSH sets `data-ds-dark-theme` on <body>) + palette constants. */
+/**
+ * Theme detection + palette constants.
+ *
+ * CSS tokens in app.css are driven by the same sources checked here:
+ *   body[data-ds-dark-theme], .dark (html/body), [data-theme="dark"] (html/body),
+ *   [data-cc-theme="dark"] (html/body) and prefers-color-scheme: dark.
+ * Explicit light markers (data-cc-theme="light" / data-theme="light" on html or
+ * body) always win. The `.cc-root` element's own `data-cc-theme` attribute is
+ * written from this hook, so it is intentionally NOT read back here (avoids a
+ * feedback loop when the host theme changes).
+ */
 import { useEffect, useState } from 'react'
 
 export type ThemeMode = 'light' | 'dark'
 
-function readTheme(): ThemeMode {
+const DARK_QUERY = '(prefers-color-scheme: dark)'
+
+function attr(el: Element | null, name: string): string | null {
   try {
-    if (typeof document !== 'undefined' && document.body && document.body.hasAttribute('data-ds-dark-theme')) return 'dark'
+    return el ? el.getAttribute(name) : null
+  } catch {
+    return null
+  }
+}
+
+function hasClass(el: Element | null, name: string): boolean {
+  try {
+    return Boolean(el && el.classList && el.classList.contains(name))
+  } catch {
+    return false
+  }
+}
+
+/** Read the current theme from host markers + OS preference. */
+export function readThemeMode(): ThemeMode {
+  try {
+    if (typeof document === 'undefined') return 'light'
+    const html = document.documentElement
+    const body = document.body
+    const hosts = [html, body].filter(Boolean) as Element[]
+
+    // Explicit light markers win over every dark source (including OS dark).
+    for (const el of hosts) {
+      if (attr(el, 'data-cc-theme') === 'light' || attr(el, 'data-theme') === 'light') return 'light'
+    }
+    // Explicit dark markers.
+    for (const el of hosts) {
+      if (attr(el, 'data-cc-theme') === 'dark' || attr(el, 'data-theme') === 'dark') return 'dark'
+      if (hasClass(el, 'dark')) return 'dark'
+    }
+    // Host dark theme attribute on <body>.
+    if (body && body.hasAttribute('data-ds-dark-theme')) return 'dark'
+    // OS fallback.
+    if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+      try {
+        if (window.matchMedia(DARK_QUERY).matches) return 'dark'
+      } catch {
+        /* ignore */
+      }
+    }
   } catch {
     /* ignore */
   }
@@ -13,15 +65,49 @@ function readTheme(): ThemeMode {
 }
 
 export function useThemeMode(): ThemeMode {
-  const [mode, setMode] = useState<ThemeMode>(() => readTheme())
+  const [mode, setMode] = useState<ThemeMode>(() => readThemeMode())
   useEffect(() => {
-    if (typeof document === 'undefined' || typeof MutationObserver === 'undefined' || !document.body) return
-    const observer = new MutationObserver(() => {
-      const next = readTheme()
+    if (typeof document === 'undefined') return
+    const refresh = () => {
+      const next = readThemeMode()
       setMode((prev) => (prev === next ? prev : next))
-    })
-    observer.observe(document.body, { attributes: true, attributeFilter: ['data-ds-dark-theme'] })
-    return () => observer.disconnect()
+    }
+    refresh()
+
+    let observer: MutationObserver | null = null
+    if (typeof MutationObserver !== 'undefined') {
+      observer = new MutationObserver(refresh)
+      const options: MutationObserverInit = {
+        attributes: true,
+        attributeFilter: ['class', 'style', 'data-ds-dark-theme', 'data-theme', 'data-cc-theme'],
+      }
+      if (document.documentElement) observer.observe(document.documentElement, options)
+      if (document.body) observer.observe(document.body, options)
+    }
+
+    let mq: MediaQueryList | null = null
+    const onMediaChange = () => refresh()
+    if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+      try {
+        mq = window.matchMedia(DARK_QUERY)
+        if (typeof mq.addEventListener === 'function') mq.addEventListener('change', onMediaChange)
+        else if (typeof mq.addListener === 'function') mq.addListener(onMediaChange)
+      } catch {
+        mq = null
+      }
+    }
+
+    return () => {
+      observer?.disconnect()
+      if (mq) {
+        try {
+          if (typeof mq.removeEventListener === 'function') mq.removeEventListener('change', onMediaChange)
+          else if (typeof mq.removeListener === 'function') mq.removeListener(onMediaChange)
+        } catch {
+          /* ignore */
+        }
+      }
+    }
   }, [])
   return mode
 }
@@ -79,17 +165,17 @@ export function laneColor(index: number): string {
 
 export const CANVAS_THEME = {
   light: {
-    dots: '#d7dde9',
-    bg: '#f3f5f9',
+    dots: '#d7ddea',
+    bg: '#f3f5fa',
     minimapBg: '#ffffff',
-    minimapMask: 'rgba(240, 243, 248, 0.72)',
-    minimapStroke: '#d6dbe6',
+    minimapMask: 'rgba(243, 245, 250, 0.72)',
+    minimapStroke: '#d7ddea',
   },
   dark: {
-    dots: '#252b38',
-    bg: '#0d1016',
-    minimapBg: '#12151c',
-    minimapMask: 'rgba(8, 10, 14, 0.7)',
-    minimapStroke: '#252b38',
+    dots: '#222937',
+    bg: '#0c0f15',
+    minimapBg: '#151a22',
+    minimapMask: 'rgba(12, 15, 21, 0.72)',
+    minimapStroke: '#222937',
   },
 } as const

@@ -28,6 +28,7 @@ import {
   CanvasIcon,
   IconAlert,
   IconAt,
+  IconChevronDown,
   IconEye,
   IconEyeOff,
   IconInfo,
@@ -46,6 +47,8 @@ import {
   IconUser,
 } from './icons'
 import { attachStore, useCanvasStore, type Lens } from './store'
+import { computePhases } from './phases'
+import { useThemeMode } from './theme'
 import { composeLocalReferenceText } from './refs'
 import { insertIntoComposer, openSessionInHost } from './dsh'
 import { arrangeNodesWithElk, boundingBox } from './layout'
@@ -130,7 +133,11 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
   const [renameBoardId, setRenameBoardId] = useState<string | null>(null)
   const [linkPicker, setLinkPicker] = useState<LinkPickerState | null>(null)
   const [boardMenuId, setBoardMenuId] = useState<string | null>(null)
+  const [boardMenuOpen, setBoardMenuOpen] = useState(false)
+  const [topMenuOpen, setTopMenuOpen] = useState(false)
   const [recoveredDismissed, setRecoveredDismissed] = useState(false)
+  const themeMode = useThemeMode()
+  const phaseFocusRef = useRef<((groupId: string) => void) | null>(null)
 
   /* ------------------------------ board list --------------------------- */
 
@@ -140,7 +147,14 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
   }, [state.boards])
 
   const activeBoardId = state.activeBoardId ?? snap?.board.id ?? null
+  const activeBoard = boards.find((board) => board.id === activeBoardId) ?? null
   const renameTarget = renameBoardId ? state.boards.find((board) => board.id === renameBoardId) ?? null : null
+  const phases = useMemo(() => computePhases(snap), [snap])
+  const [activePhaseId, setActivePhaseId] = useState<string | null>(null)
+
+  useEffect(() => {
+    setActivePhaseId((prev) => (prev && phases.some((phase) => phase.id === prev) ? prev : (phases[0]?.id ?? null)))
+  }, [phases])
 
   /* ------------------------------- overlays ---------------------------- */
 
@@ -151,6 +165,8 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
     setGhostPreviewId(null)
     setAssignState(null)
     setBoardMenuId(null)
+    setBoardMenuOpen(false)
+    setTopMenuOpen(false)
     setRecoveredDismissed(false)
   }, [state.activeBoardId])
 
@@ -348,7 +364,12 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         if (hasOpenModal()) return
-        if (boardMenuId) {
+        if (topMenuOpen) {
+          setTopMenuOpen(false)
+          return
+        }
+        if (boardMenuOpen || boardMenuId) {
+          setBoardMenuOpen(false)
           setBoardMenuId(null)
           return
         }
@@ -374,20 +395,23 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [store, boardMenuId, drawerNodeId])
+  }, [store, boardMenuId, boardMenuOpen, topMenuOpen, drawerNodeId])
 
   /* ------------------------ board menu click-away ----------------------- */
 
   useEffect(() => {
-    if (!boardMenuId) return
+    if (!boardMenuId && !boardMenuOpen && !topMenuOpen) return
     const onDown = (event: MouseEvent) => {
       const target = event.target as Element | null
-      if (target && typeof target.closest === 'function' && target.closest('.cc-boardtab-menu')) return
-      setBoardMenuId(null)
+      const closest = (selector: string): boolean =>
+        Boolean(target && typeof target.closest === 'function' && target.closest(selector))
+      if (boardMenuOpen && !closest('.cc-board-menu') && !closest('.cc-board-select')) setBoardMenuOpen(false)
+      if (topMenuOpen && !closest('.cc-topbar-menu') && !closest('.cc-top-more')) setTopMenuOpen(false)
+      if (boardMenuId && !closest('.cc-board-option-menu')) setBoardMenuId(null)
     }
     document.addEventListener('mousedown', onDown, true)
     return () => document.removeEventListener('mousedown', onDown, true)
-  }, [boardMenuId])
+  }, [boardMenuId, boardMenuOpen, topMenuOpen])
 
   /* ------------------------------- helpers ----------------------------- */
 
@@ -474,6 +498,14 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
         : state.connection === 'reconnecting'
           ? '重连中…'
           : '离线'
+  const connectionTitle =
+    state.connection === 'online'
+      ? '已通过 SSE 与画板服务保持实时同步'
+      : state.connection === 'reconnecting'
+        ? '实时连接断开，正在自动重连…'
+        : state.connection === 'connecting'
+          ? '正在建立实时连接…'
+          : '尚未连接实时通道'
 
   const banners: React.ReactNode[] = []
   if (snap) {
@@ -627,156 +659,222 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
   /* ------------------------------- render ------------------------------ */
 
   return (
-    <div className="cc-root cc-panel" data-session-id={sessionId}>
-      <div className="cc-boardbar">
-        <div className="cc-boardtabs" role="tablist" aria-label="画板列表">
-          {boards.map((board) => {
-            const active = board.id === activeBoardId
-            return (
-              <div className={cn('cc-boardtab-wrap', active && 'cc-boardtab-wrap-active')} key={board.id}>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  className={cn('cc-boardtab', active && 'cc-boardtab-active', board.archived && 'cc-boardtab-archived')}
-                  onClick={() => {
-                    setBoardMenuId(null)
-                    if (!active) void store.selectBoard(board.id)
-                  }}
-                  title={`${board.title || board.id} · ${board.node_count} 个节点${board.archived ? ' · 已归档' : ''}${board.paused ? ' · 已暂停' : ''}`}
-                >
-                  {board.pinned ? <IconPin size={11} className="cc-boardtab-pin" /> : null}
-                  <span className="cc-boardtab-title">{board.title || board.id}</span>
-                  <span className="cc-boardtab-count">
-                    {board.done_count}/{board.node_count}
-                  </span>
-                  {board.error ? <IconAlert size={11} className="cc-boardtab-warn" /> : null}
-                </button>
-                <button
-                  type="button"
-                  className="cc-boardtab-more"
-                  aria-label={`${board.title || board.id} 的画板操作`}
-                  title="画板操作"
-                  aria-expanded={boardMenuId === board.id}
-                  onClick={(event) => {
-                    event.stopPropagation()
-                    setBoardMenuId((prev) => (prev === board.id ? null : board.id))
-                  }}
-                >
-                  <IconMore size={13} />
-                </button>
-                {boardMenuId === board.id ? (
-                  <div className="cc-boardtab-menu" role="menu" onMouseDown={(event) => event.stopPropagation()}>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      className="cc-context-item"
-                      onClick={() => {
-                        setBoardMenuId(null)
-                        setRenameBoardId(board.id)
-                      }}
-                    >
-                      <IconPencil size={13} />
-                      重命名
-                    </button>
-                    <button type="button" role="menuitem" className="cc-context-item" onClick={() => togglePin(board)}>
-                      <IconPin size={13} />
-                      {board.pinned ? '取消置顶' : '置顶画板'}
-                    </button>
-                    <button type="button" role="menuitem" className="cc-context-item" onClick={() => toggleArchive(board)}>
-                      <IconEyeOff size={13} />
-                      {board.archived ? '取消归档' : '归档画板'}
-                    </button>
-                    <div className="cc-context-sep" />
-                    <button type="button" role="menuitem" className="cc-context-item cc-context-danger" onClick={() => askDeleteBoard(board)}>
-                      <IconTrash size={13} />
-                      删除画板
-                    </button>
-                  </div>
-                ) : null}
+    <div className="cc-root cc-panel" data-session-id={sessionId} data-cc-theme={themeMode}>
+      <header className="cc-topbar" aria-label="画布顶栏">
+        <div className="cc-topbar-left">
+          <div className="cc-board-switch">
+            <button
+              type="button"
+              className="cc-board-select"
+              aria-haspopup="menu"
+              aria-expanded={boardMenuOpen}
+              title="切换画板"
+              onClick={() => {
+                setBoardMenuId(null)
+                setTopMenuOpen(false)
+                setBoardMenuOpen((open) => !open)
+              }}
+            >
+              {activeBoard?.pinned ? (
+                <IconPin size={12} className="cc-board-select-pin" />
+              ) : (
+                <CanvasIcon size={14} className="cc-board-select-icon" />
+              )}
+              <span className="cc-board-select-title">{activeBoard?.title || activeBoardId || '未选择画板'}</span>
+              {activeBoard ? (
+                <span className="cc-board-select-count">
+                  {activeBoard.done_count}/{activeBoard.node_count}
+                </span>
+              ) : null}
+              <IconChevronDown size={13} className="cc-board-select-caret" />
+            </button>
+            {boardMenuOpen ? (
+              <div
+                className="cc-board-menu"
+                role="menu"
+                aria-label="画板列表"
+                onMouseDown={(event) => event.stopPropagation()}
+              >
+                {boards.length === 0 ? <div className="cc-board-menu-empty">还没有画板</div> : null}
+                {boards.map((board) => {
+                  const active = board.id === activeBoardId
+                  return (
+                    <div className={cn('cc-board-option', active && 'cc-board-option-active')} key={board.id}>
+                      <button
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={active}
+                        className="cc-board-option-main"
+                        onClick={() => {
+                          setBoardMenuOpen(false)
+                          setBoardMenuId(null)
+                          if (!active) void store.selectBoard(board.id)
+                        }}
+                        title={`${board.title || board.id} · ${board.node_count} 个节点${board.archived ? ' · 已归档' : ''}${board.paused ? ' · 已暂停' : ''}`}
+                      >
+                        {board.pinned ? <IconPin size={12} className="cc-board-option-pin" /> : null}
+                        <span className="cc-board-option-title">{board.title || board.id}</span>
+                        {board.error ? <IconAlert size={12} className="cc-board-option-warn" /> : null}
+                        {board.archived ? <span className="cc-board-option-meta">归档</span> : null}
+                        {board.paused ? <span className="cc-board-option-meta">暂停</span> : null}
+                        <span className="cc-board-option-meta">
+                          {board.done_count}/{board.node_count}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        className="cc-board-option-more"
+                        aria-label={`${board.title || board.id} 的画板操作`}
+                        title="画板操作"
+                        aria-haspopup="menu"
+                        aria-expanded={boardMenuId === board.id}
+                        onClick={(event) => {
+                          event.stopPropagation()
+                          setBoardMenuId((prev) => (prev === board.id ? null : board.id))
+                        }}
+                      >
+                        <IconMore size={13} />
+                      </button>
+                      {boardMenuId === board.id ? (
+                        <div
+                          className="cc-board-option-menu cc-boardtab-menu"
+                          role="menu"
+                          onMouseDown={(event) => event.stopPropagation()}
+                        >
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className="cc-context-item"
+                            onClick={() => {
+                              setBoardMenuId(null)
+                              setBoardMenuOpen(false)
+                              setRenameBoardId(board.id)
+                            }}
+                          >
+                            <IconPencil size={13} />
+                            重命名
+                          </button>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className="cc-context-item"
+                            onClick={() => {
+                              setBoardMenuOpen(false)
+                              togglePin(board)
+                            }}
+                          >
+                            <IconPin size={13} />
+                            {board.pinned ? '取消置顶' : '置顶画板'}
+                          </button>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className="cc-context-item"
+                            onClick={() => {
+                              setBoardMenuOpen(false)
+                              toggleArchive(board)
+                            }}
+                          >
+                            <IconEyeOff size={13} />
+                            {board.archived ? '取消归档' : '归档画板'}
+                          </button>
+                          <div className="cc-context-sep" />
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className="cc-context-item cc-context-danger"
+                            onClick={() => {
+                              setBoardMenuOpen(false)
+                              askDeleteBoard(board)
+                            }}
+                          >
+                            <IconTrash size={13} />
+                            删除画板
+                          </button>
+                        </div>
+                      ) : null}
+                    </div>
+                  )
+                })}
+                <div className="cc-board-menu-foot">
+                  <button
+                    type="button"
+                    className="cc-board-menu-new"
+                    onClick={() => {
+                      setBoardMenuOpen(false)
+                      openCreate()
+                    }}
+                  >
+                    <IconPlus size={13} />
+                    新建画板
+                  </button>
+                </div>
               </div>
-            )
-          })}
-          <button type="button" className="cc-boardtab cc-boardtab-add" onClick={openCreate} title="新建画板">
-            <IconPlus size={13} />
-            新建画板
-          </button>
-        </div>
-      </div>
+            ) : null}
+          </div>
 
-      <div className="cc-toolbar">
-        <div className="cc-toolbar-left">
+          {phases.length > 0 ? (
+            <nav className="cc-phase-strip" aria-label="阶段快速跳转">
+              {phases.map((phase) => (
+                <button
+                  key={phase.id}
+                  type="button"
+                  className={cn(
+                    'cc-phase-chip',
+                    `cc-lane-${phase.lane}`,
+                    activePhaseId === phase.id && 'cc-phase-chip-active',
+                  )}
+                  onClick={() => {
+                    setActivePhaseId(phase.id)
+                    phaseFocusRef.current?.(phase.id)
+                  }}
+                  title={`${phase.label} · ${phase.count} 个节点，${phase.done} 个已完成（点击聚焦阶段）`}
+                >
+                  <span className="cc-phase-dot" aria-hidden="true" />
+                  <span className="cc-phase-label">{phase.label}</span>
+                  <span className="cc-phase-count">
+                    {phase.done}/{phase.count}
+                  </span>
+                </button>
+              ))}
+            </nav>
+          ) : null}
+        </div>
+
+        <div className="cc-topbar-right">
           <span
-            className={cn('cc-conn', `cc-conn-${state.connection}`)}
-            title={
-              state.connection === 'online'
-                ? '已通过 SSE 与画板服务保持实时同步'
-                : state.connection === 'reconnecting'
-                  ? '实时连接断开，正在自动重连…'
-                  : state.connection === 'connecting'
-                    ? '正在建立实时连接…'
-                    : '尚未连接实时通道'
-            }
+            className={cn('cc-connection', `cc-conn-${state.connection}`)}
+            title={connectionTitle}
+            role="status"
+            aria-label={`实时连接：${connectionLabel}`}
           >
-            <span className="cc-conn-dot" />
-            {connectionLabel}
+            <span className="cc-connection-dot" aria-hidden="true" />
+            {state.syncing ? <Spinner size={11} /> : null}
+            {state.syncError ? <IconAlert size={12} className="cc-sync-error" /> : null}
+            <span className="cc-conn-label">{connectionLabel}</span>
           </span>
-          {state.syncing ? (
-            <span className="cc-syncing" title="正在刷新画板…">
-              <Spinner size={12} />
-            </span>
-          ) : null}
-          {state.syncError ? (
-            <span className="cc-sync-error" title={`刷新失败：${state.syncError.message}`}>
-              <IconAlert size={13} />
-            </span>
-          ) : null}
-        </div>
 
-        <div className="cc-lens" role="tablist" aria-label="画板视角">
-          {LENS_OPTIONS.map((option) => (
-            <button
-              key={option.id}
-              type="button"
-              role="tab"
-              aria-selected={state.lens === option.id}
-              className={cn('cc-lens-btn', state.lens === option.id && 'cc-lens-btn-active')}
-              title={option.title}
-              onClick={() => store.setLens(option.id)}
-            >
-              {option.icon}
-              <span>{option.label}</span>
-            </button>
-          ))}
-        </div>
+          <div className="cc-lens" role="tablist" aria-label="画板视角">
+            {LENS_OPTIONS.map((option) => (
+              <button
+                key={option.id}
+                type="button"
+                role="tab"
+                aria-selected={state.lens === option.id}
+                className={cn('cc-lens-btn', state.lens === option.id && 'cc-lens-btn-active')}
+                title={option.title}
+                onClick={() => store.setLens(option.id)}
+              >
+                {option.icon}
+                <span>{option.label}</span>
+              </button>
+            ))}
+          </div>
 
-        <div className="cc-toolbar-right">
+          <span className="cc-top-sep" />
           <button
             type="button"
-            className={cn('cc-tool-btn', state.showThumbs && 'cc-tool-btn-on')}
-            onClick={() => store.setShowThumbs(!state.showThumbs)}
-            title={state.showThumbs ? '隐藏卡片缩略图' : '显示卡片缩略图'}
-            aria-pressed={state.showThumbs}
-          >
-            {state.showThumbs ? <IconEye size={15} /> : <IconEyeOff size={15} />}
-            <span className="cc-tool-label">缩略图</span>
-          </button>
-          {snap ? (
-            <button
-              type="button"
-              className={cn('cc-tool-btn', snap.paused && 'cc-tool-btn-warn')}
-              onClick={togglePaused}
-              title={snap.paused ? '恢复自动流转' : '暂停自动流转'}
-              aria-pressed={snap.paused}
-            >
-              {snap.paused ? <IconPlay size={15} /> : <IconPause size={15} />}
-              <span className="cc-tool-label">{snap.paused ? '恢复' : '暂停'}</span>
-            </button>
-          ) : null}
-          <span className="cc-toolbar-sep" />
-          <button
-            type="button"
-            className="cc-tool-btn cc-tool-icon"
+            className="cc-top-btn cc-top-icon"
             disabled={!snap}
             onClick={() => void store.undoRedo('undo')}
             title="撤销（Ctrl+Z）"
@@ -786,7 +884,7 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
           </button>
           <button
             type="button"
-            className="cc-tool-btn cc-tool-icon"
+            className="cc-top-btn cc-top-icon"
             disabled={!snap}
             onClick={() => void store.undoRedo('redo')}
             title="重做（Ctrl+Shift+Z / Ctrl+Y）"
@@ -796,25 +894,83 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
           </button>
           <button
             type="button"
-            className="cc-tool-btn cc-tool-icon"
-            onClick={retryAll}
-            title="刷新画板与工作区"
-            aria-label="刷新"
-          >
-            <IconRefresh size={15} />
-          </button>
-          <button
-            type="button"
-            className={cn('cc-tool-btn cc-tool-btn-text', pendingTotal > 0 && 'cc-tool-btn-attention')}
+            className={cn('cc-top-btn cc-top-pending', pendingTotal > 0 && 'cc-top-btn-on')}
             onClick={() => panelApi.openProposals(defaultProposalsTab)}
             title="待审提议 / 预览 / 告警"
           >
             <IconProposals size={15} />
-            <span className="cc-tool-label">待办</span>
-            {pendingTotal > 0 ? <span className="cc-count-badge">{pendingTotal}</span> : null}
+            <span className="cc-top-label">待办</span>
+            {pendingTotal > 0 ? <span className="cc-top-badge">{pendingTotal}</span> : null}
           </button>
+          <span className="cc-top-more">
+            <button
+              type="button"
+              className="cc-top-btn cc-top-icon"
+              aria-label="更多画布操作"
+              aria-haspopup="menu"
+              aria-expanded={topMenuOpen}
+              title="更多画布操作"
+              onClick={() => {
+                setBoardMenuOpen(false)
+                setTopMenuOpen((open) => !open)
+              }}
+            >
+              <IconMore size={16} />
+            </button>
+            {topMenuOpen ? (
+              <div
+                className="cc-topbar-menu"
+                role="menu"
+                onMouseDown={(event) => event.stopPropagation()}
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="cc-context-item"
+                  onClick={() => {
+                    setTopMenuOpen(false)
+                    store.setShowThumbs(!state.showThumbs)
+                  }}
+                >
+                  {state.showThumbs ? <IconEye size={15} /> : <IconEyeOff size={15} />}
+                  {state.showThumbs ? '隐藏卡片缩略图' : '显示卡片缩略图'}
+                </button>
+                {snap ? (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="cc-context-item"
+                    onClick={() => {
+                      setTopMenuOpen(false)
+                      togglePaused()
+                    }}
+                  >
+                    {snap.paused ? <IconPlay size={15} /> : <IconPause size={15} />}
+                    {snap.paused ? '恢复自动流转' : '暂停自动流转'}
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="cc-context-item"
+                  onClick={() => {
+                    setTopMenuOpen(false)
+                    retryAll()
+                  }}
+                >
+                  <IconRefresh size={15} />
+                  刷新画板与工作区
+                </button>
+                <div className="cc-context-sep" />
+                <div className="cc-topbar-status">
+                  <span className={cn('cc-connection-dot', `cc-conn-${state.connection}`)} aria-hidden="true" />
+                  实时连接：{connectionLabel}
+                </div>
+              </div>
+            ) : null}
+          </span>
         </div>
-      </div>
+      </header>
 
       {banners.length > 0 ? <div className="cc-banners">{banners}</div> : null}
 
@@ -836,6 +992,7 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
                 panel={panelApi}
                 ghostPreview={ghostPreview}
                 overlayOpen={Boolean(drawerNodeId || proposalsOpen || previewSheet)}
+                phaseFocusRef={phaseFocusRef}
               />
             </React.Suspense>
           </ErrorBoundary>

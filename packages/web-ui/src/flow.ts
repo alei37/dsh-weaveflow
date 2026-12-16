@@ -25,7 +25,7 @@ export const STICKY_PREFIX = 's:'
 export const EDGE_PREFIX = 'e:'
 export const GHOST_PREFIX = 'ghost:'
 
-export const CARD_DEFAULT_WIDTH = 260
+export const CARD_DEFAULT_WIDTH = 280
 export const CARD_DEFAULT_HEIGHT = 138
 export const GATE_DEFAULT_HEIGHT = 150
 export const ARTIFACT_DEFAULT_HEIGHT = 220
