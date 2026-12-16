@@ -178,3 +178,62 @@ node tests/e2e/perf-bench.mjs
 1. **真实模型 `--agent-flow` 自动回归**：可按需要接入有模型额度的 CI 环境，验证 ticket → preview/decide、proposal/decide 完整 agent 链路。
 2. **浏览器端性能基准**：如产品规模继续增长，可补充 150 节点浏览器渲染与 elkjs 整理布局耗时基准（当前 README 已注明未测项）。
 3. **DSH 版本升级**：`engines.dsh` 限定 `>=0.3.0-rc.1 <0.4.0`；升级前按 `docs/dsh_03_api_probe.md` 核对 Host/Client 接口。
+
+---
+
+## 9. v0.2.0 UI/UX 现代化与 SVG 工作台验收
+
+> 环境：dsh 0.3.0-rc.1（临时启动独立 `dsh web --port 3099` 加载本次新构建的 Host，避免长驻 3080 进程不卸载旧路由的热重载限制）；Chrome headless + CDP 真实指针/键盘事件；测试画板 `p1-visual` 与 `p3-svg`。
+
+### 9.1 构建与单测
+
+| 检查 | 结果 |
+|---|---|
+| `pnpm exec tsc -p tsconfig.json --noEmit` | 通过 |
+| `pnpm test` | **19 个文件 / 372 个测试通过**（新增 `tests/integration/svg-asset.test.ts` 10 个、`tests/web-ui/svg-edit.test.ts` 19 个、`tests/web-ui/arrange.test.ts` 4 个、`tests/web-ui/grouping.test.ts` 39 个、`tests/web-ui/routing.test.ts` 16 个等；原有 tests 全部保持绿色） |
+| `pnpm build` | 通过：Host 3.92 MiB、Client 4.44 MiB、`styles.ts` 183 KiB |
+| `pnpm verify` | **46/46 checks passed** |
+
+### 9.2 Phase 1/2 浏览器验收
+
+- 画布：`@xyflow/react` 保留；顶部单条 `cc-topbar` 实测 **44px**（要求 ≤44px）；底部 Dock 380/693px 宽无溢出；旧常驻提示条已移除，`?` 帮助浮层不遮挡节点。
+- 分组：`.react-flow__node-group` 实测 `border: 0px; padding: 0px; background: transparent`，仅内部 `.cc-group` 单层 1px 圆角边界，无双层黑框。
+- 卡片：标题 2 行排版（`scrollHeight === clientHeight`，无溢出/孤字溢出），封面/Pencil 入口正常；便签暖黄/薄荷/浅粉/浅蓝实色可读。
+- 连接与路由：每张卡片 4 个连接桩（top/right/bottom/left，24 桩）；`loop_back` 生成圆角正交绕行路径 `M1415 136 L1415 126 Q1415 112 1401 112 L259 112 Q245 112 245 126 L245 306`；悬停显示连接桩；桩→桩连线与桩→空白新建节点 + 自动连线通过。
+- 交互（Phase 2 最终回归 19/20；唯一失败项为脚本在拖拽中点采样 `.cc-group-drop-target` 时指针尚未进入分组，属采样时机问题；分组高亮、松手归组、自动撑大均在专项检查中验证）：四向端口、空格临时平移、H 平移模式、V 框选、双击空白建节点、Ctrl+D 复制、方向键 1px/Shift+方向键 10px、Delete 删除与冻结保护、拖出分组 `group_id=null`、拖入分组自动归组（组宽 720→734 自动撑大）、一键整理保持分组结构（`grp_brief:804,208,702×380` 与 `grp_build:40,198,692×410` 无重叠、子节点带 padding）。
+- 顺带修复：队列中的连续 patch 改为执行时读取最新 `base_rev`，避免快速连续方向键微调/编辑偶发 `CONFLICT`；SVG 工作台指针捕获延后到移动超过阈值，修复原生双击无法命中 `<text>`（指针捕获会把 dblclick 重定向到 viewport）；`Space` 平移在宿主全局 `preventDefault` 后仍能生效。
+
+### 9.3 Phase 3 SVG 工作台端到端（Chrome CDP，23/23 + 11/11 通过）
+
+测试夹具 `test-workspace/p3-assets/architecture.svg`（720×460，含 `<defs>` 渐变、`g#layer-services`、`g#layer-flow`、文本/矩形/圆/线/路径），通过节点 `n_svg` 的 `outputs` 登记为封面，另建 `n_doc` 与连线。
+
+| 验收项 | 结果 |
+|---|---|
+| 入口：卡片封面 `.cc-cover-svg-btn`、NodeDrawer 画廊「编辑 SVG」、Lightbox「编辑 SVG」 | 全部可打开全屏 `.cc-svg-editor`（工作台宽 = 视口宽，1440/760） |
+| 安全加载 | 解析后内联挂载净化 SVG DOM（无 `<img>`），移除 script/foreignObject/事件属性/javascript: 链接；源码模式非法 XML 停留源码并报错、不破坏画布 |
+| 选择与拖拽 | 点击 `#svc-api` 显示 `.cc-svg-selbox` 与属性；拖拽后 `transform="translate(46 34)"`；方向键 `translate(1 10)` |
+| 文本编辑 | 原生双击 `#heading` 打开 `.cc-svg-text-input`（修复后通过），Enter 提交；属性面板文本域同样可改 |
+| 属性检查器 | `fill` 改为 `#0ea5e9` 立即生效；文本/字体/字号/描边/线宽/透明度/显示切换/删除字段齐全 |
+| 图层树 | 16 个图层节点（跳过 defs）；点击 `g#layer-services` 选中并高亮；眼睛按钮切换 `display="none"` 后恢复 |
+| 删除/撤销/重做 | Delete 删除 `#svc-queue`，Ctrl+Z 恢复，Ctrl+Shift+Z 重做删除；拖拽后 Ctrl+Z 还原 transform |
+| 画布操作 | 滚轮缩放（`scale(1)`→`scale(1.19722)`）、Space+拖拽平移（`translate(429,223.5)`→`translate(349,287.5)`）、中键平移、白/透明棋盘格/暗底背景切换 |
+| 保存与备份 | 保存后磁盘 SVG 包含修改（hash 变更），`.dsh-canvas/trash/svg-backups/` 生成旧版本备份；快照 `cover.mtime` 更新，封面 `<img src>` 的 `t=` 随 mtime 变化自动刷新 |
+| 冲突处理 | 外部改写磁盘后保存返回 `SVG_CONFLICT`，不覆盖磁盘、显示冲突横幅；「重新加载最新版本」载入外部版本并标记干净；覆盖保存入口保留备份 |
+| 另存为新版本 | 建议路径 `p3-assets/architecture-v2.svg`，确认后新文件写入，不覆盖已有文件（保存前 GET 探测存在性） |
+| 脏关闭 | 有未保存修改关闭时显示确认；取消保留、放弃关闭不落盘 |
+| AI 协作 | 选中 `#heading` 点「交给 AI 改」→ 打开分配面板（z-index 100 位于工作台之上），引用 `@node:n_svg#img:svg_main`，指令包含文件路径、`svg > text#heading`、id、SVG 片段与文字；Esc 只关闭分配面板，工作台保持打开 |
+| 窄屏 / 暗色 | 760px：图层 150 / 属性 172 / 画布 438，折叠两侧面板后画布 760，无横向溢出；1440px：图层 220 / 属性 250 / 画布 970；1960px：图层 220 / 属性 250 / 画布 1490；暗色 token 背景实测 `#0f1218`、浅色 `#f7f8fb`，均无 console error |
+
+### 9.4 截图（本地证据，未纳入 Git）
+
+位于 `/home/ljl/dsh/forfun/weaveflow-previews/`：
+
+- 主画布：`p3-final-board-{light,dark}-{760,1440,1960}.png`
+- SVG 工作台：`p3-final-editor-{light,dark}-{760,1440,1960}.png`、`p3-final-editor-{light,dark}-760-focus.png`（折叠两侧面板）
+- 关键交互：`p3-editor-conflict.png`、`p3-ai-handoff.png`、`p3-editor-from-drawer.png`、`p1-p2-light-1960.png`、`p2-final.png`
+
+### 9.5 已知限制
+
+- 运行中的旧 `dsh web` 进程不会卸载旧 Host 路由（0.3.0-rc.1 实测），升级到本版本后需重启一次 `dsh web` 才能使用 `/asset/svg`；Client bundle 与样式随文件刷新即可。
+- SVG 工作台不提供 `<defs>`/滤镜/渐变/嵌入图片的图形化编辑与缩放手柄；移动通过 `translate` 增量叠加，保留其他 transform。SVG 图片不随分配消息作为视觉图片附带（仅路径、CSS 选择器、片段与文字以指令下发）。
+

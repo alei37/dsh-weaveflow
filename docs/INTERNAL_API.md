@@ -232,6 +232,17 @@ Responses: `{ ok: true, ... }` / `{ ok: false, error: { code, message, details? 
 - `POST /alert` `{ workspace, board_id, alert_id, action: 'rollback' | 'dismiss' }`
   → `{ ok, result }`
 - `POST /acl` `{ workspace, board_id, acl }` → `{ ok, result }`
+- `GET /asset/svg?workspace=&path=&sessionId=` → `{ ok, workspace, path, content, size, mtime, hash }`
+  (workspace-relative `.svg` only, realpath inside workspace real root; 403
+  `ASSET_FORBIDDEN` for traversal/escape/non-svg, 404 `ASSET_NOT_FOUND`).
+- `POST /asset/svg` `{ workspace, path, content, expected_hash?, board_id?, node_id?, sessionId? }`
+  → `{ ok, workspace, path, hash, size, mtime, backup? }`; validates content
+  (`400 SVG_INVALID` for malformed XML/non-svg root/`<script>`/`on*`/
+  `javascript:`/`<!ENTITY>`; 3 MiB limit), checks `expected_hash`
+  (`409 SVG_CONFLICT` with `details.{current_hash,size,mtime}`), snapshots the
+  old file under `.dsh-canvas/trash/svg-backups/`, writes atomically
+  (tmp+fsync+rename), broadcasts SSE `invalidate` and refreshes affected node
+  outputs mtime via `refreshFromDisk({ paths: [node.source] })`.
 - `GET /files?workspace=` → `{ ok, files: MarkdownFileListing['files'] }`
 - `GET /sessions?workspace=&sessionId=` → `{ ok, sessions: SessionInfo[] }`
 - `GET /asset?workspace=&path=&t=&w=` → binary image; see plan §5.3
@@ -266,3 +277,18 @@ Session resolution: client sends `sessionId`; host resolves `cwd` via
   text into the current composer (`setDraft` / `insertQuote` / `focus`).
 - Fetches via same-origin `fetch(`${API_PREFIX}/...`)`; SSE via `EventSource`
   with sessionId param. Fallback IDs: never call `crypto.randomUUID` directly.
+- Phase 1/2 UI: `CanvasPanel.tsx` orchestrates the compact topbar (board switch,
+  phase chips, lens, undo/redo, pending/issues, overflow menu), `CanvasBoard.tsx`
+  owns React Flow + floating dock + selection actions/shortcuts, `nodes.tsx`
+  renders compact cards/stickies/groups, `edges.tsx` renders normal/conditional/
+  loop-back routes from `routing.ts`; `layout.ts` `arrangeBoardWithGroups` does
+  compound ELK layout, `grouping.ts` holds group drop/fit helpers, `phases.ts`
+  computes phase chips, `theme.ts` resolves light/dark tokens.
+- Phase 3 SVG workbench: `SvgEditorModal.tsx` (full-viewport `.cc-svg-editor`
+  fixed overlay inside `.cc-root`, z-index 90; inline sanitized SVG DOM,
+  layers/inspector/undo/source/save/conflict/AI handoff), pure helpers in
+  `svg-edit.ts`, API helpers `getSvgAsset`/`saveSvgAsset` in `api.ts`; entries
+  are the card cover `.cc-cover-svg-btn`, NodeDrawer gallery/lightbox
+  `.cc-svg-open-btn`, opening via `CanvasPanelApi.openSvgEditor(nodeId, outputId,
+  path)`; AI handoff calls `onSendToAi(payload)` → `CanvasPanel.sendSvgToAi`
+  opens `AssignPopover` with a `node_image` reference + instruction text.
