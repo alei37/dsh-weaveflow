@@ -74,6 +74,7 @@ export interface FlowActions {
   updateEdgeLabel(edgeId: string, label: string): void
   setEdgeType(edgeId: string, type: 'normal' | 'conditional' | 'loop_back'): void
   deleteEdge(edgeId: string): void
+  openSvgEditor?(nodeId: string, outputId: string, path: string): void
   beginInteraction(): void
   endInteraction(): void
 }

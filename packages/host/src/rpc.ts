@@ -2,9 +2,9 @@
  * rpc.ts — Host HTTP API under `API_PREFIX` (`/api/plugins/dsh-weaveflow`).
  *
  * One prefix route (`auth: 'required'`) handles:
- *   GET  /context /board /node /files /sessions /asset /events(SSE)
+ *   GET  /context /board /node /files /sessions /asset /asset/svg /events(SSE)
  *   POST /patch /board /undo /proposal/decide /preview/decide /note
- *        /assign /ticket/revoke /alert /acl
+ *        /assign /ticket/revoke /alert /acl /asset/svg
  *
  * Security:
  *  - writes require `Content-Type: application/json` (415 otherwise) and a
@@ -14,6 +14,12 @@
  *  - `/asset` only serves whitelisted image extensions from real paths that
  *    stay inside the workspace root (or configured `assetRoots`); SVG answers
  *    with `Content-Security-Policy: sandbox` + `X-Content-Type-Options: nosniff`.
+ *  - `/asset/svg` reads/writes workspace-relative `.svg` files confined to the
+ *    workspace real root: content is validated (well-formed SVG, no `<script>`,
+ *    inline `on*` handlers, `javascript:` URLs or `<!ENTITY>`), writes use
+ *    optimistic concurrency (`expected_hash` → 409 `SVG_CONFLICT`), back up the
+ *    previous version under `.dsh-canvas/trash/svg-backups/`, and are atomic
+ *    (tmp + fsync + rename).
  *  - `workspace=` is only honored for already-mounted workspaces or a session's
  *    canonical cwd; arbitrary directories can never be mounted by query.
  */
@@ -48,6 +54,14 @@ import {
   type SessionPromptImagePart,
   type SessionPromptPart,
 } from './host-adapter.js';
+import {
+  createSvgBackup,
+  resolveSvgTarget,
+  sha256Hex,
+  validateSvgContent,
+  validateSvgPath,
+  writeSvgAtomic,
+} from './svg-asset.js';
 import type { WorkspaceRegistry, WorkspaceRuntime } from './workspaces.js';
 
 // ---------------------------------------------------------------------------
@@ -549,6 +563,216 @@ async function handleAssetGet(deps: RpcDeps, url: URL, res: any, method: string)
   }
   res.writeHead(200, headers);
   res.end(data);
+}
+
+/**
+ * Validate a workspace-relative SVG path, throwing the mapped `HttpError`.
+ */
+function svgPathOrThrow(rawPath: unknown): string {
+  const result = validateSvgPath(rawPath);
+  if (!result.ok) throw new HttpError(result.status, result.code, result.message);
+  return result.path;
+}
+
+/**
+ * Validate SVG text for POST /asset/svg, throwing 400 `SVG_INVALID` with a
+ * clear message when the content is rejected.
+ */
+function svgContentOrThrow(content: unknown): string {
+  if (typeof content !== 'string') throw new HttpError(400, 'SVG_INVALID', 'SVG 内容必须是字符串');
+  const validation = validateSvgContent(content);
+  if (!validation.ok) throw new HttpError(400, 'SVG_INVALID', validation.message);
+  return content;
+}
+
+/** Normalize a node output path to a workspace-relative POSIX path. */
+function normalizeOutputRelPath(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  let clean = raw.trim().replace(/\\/g, '/');
+  if (clean.startsWith('./')) clean = clean.slice(2);
+  if (clean.startsWith('/')) clean = clean.slice(1);
+  const normalized = path.posix.normalize(clean);
+  return normalized === '.' ? '' : normalized;
+}
+
+async function handleSvgAssetGet(deps: RpcDeps, url: URL, res: any): Promise<void> {
+  const workspace = getParam(url, 'workspace');
+  const sessionId = getParam(url, 'sessionId');
+  const runtime = await resolveRuntimeQuery(deps.registry, workspace, sessionId);
+  const relPath = svgPathOrThrow(url.searchParams.get('path') ?? '');
+  const target = await resolveSvgTarget(runtime.root, relPath, 'read');
+  if (!target.ok) throw new HttpError(target.status, target.code, target.message);
+  let bytes: Buffer;
+  try {
+    bytes = await fsp.readFile(target.filePath);
+  } catch (error) {
+    const code = (error as { code?: unknown } | null)?.code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') {
+      throw new HttpError(404, 'ASSET_NOT_FOUND', '资源不存在');
+    }
+    throw error;
+  }
+  let mtime = target.mtimeMs ?? 0;
+  try {
+    mtime = (await fsp.stat(target.filePath)).mtimeMs;
+  } catch {
+    // Keep the stat captured while resolving.
+  }
+  sendJson(res, 200, {
+    ok: true,
+    workspace: runtime.root,
+    path: target.relPath,
+    content: bytes.toString('utf8'),
+    size: bytes.length,
+    mtime,
+    hash: sha256Hex(bytes),
+  });
+}
+
+async function handleSvgAssetPost(
+  deps: RpcDeps,
+  body: Record<string, any>,
+  url: URL,
+  res: any,
+): Promise<void> {
+  const sessionId = pickSessionId(body) || getParam(url, 'sessionId');
+  const runtime = await resolveRuntimeForBody(deps.registry, body, url);
+  const relPath = svgPathOrThrow(body.path);
+  const content = svgContentOrThrow(body.content);
+
+  const hasExpected = body.expected_hash !== undefined && body.expected_hash !== null;
+  let expectedHash = '';
+  if (hasExpected) {
+    if (typeof body.expected_hash !== 'string') {
+      throw new HttpError(400, 'INVALID_REQUEST', 'expected_hash 必须是字符串');
+    }
+    expectedHash = body.expected_hash.trim().toLowerCase();
+  }
+
+  // With `expected_hash` the target must already exist; touching it is resolved
+  // in read mode so a missing file reports a clean 409 SVG_CONFLICT.
+  let target: Extract<Awaited<ReturnType<typeof resolveSvgTarget>>, { ok: true }>;
+  if (hasExpected) {
+    const readTarget = await resolveSvgTarget(runtime.root, relPath, 'read');
+    if (!readTarget.ok) {
+      if (readTarget.code === 'ASSET_NOT_FOUND') {
+        throw new HttpError(409, 'SVG_CONFLICT', 'SVG 文件不存在，无法按预期版本保存', {
+          current_hash: null,
+          size: null,
+          mtime: null,
+        });
+      }
+      throw new HttpError(readTarget.status, readTarget.code, readTarget.message);
+    }
+    target = readTarget;
+  } else {
+    const writeTarget = await resolveSvgTarget(runtime.root, relPath, 'write');
+    if (!writeTarget.ok) {
+      throw new HttpError(writeTarget.status, writeTarget.code, writeTarget.message);
+    }
+    target = writeTarget;
+  }
+
+  let currentBytes: Buffer | null = null;
+  let currentMtimeMs: number | null = target.mtimeMs;
+  if (target.exists) {
+    try {
+      currentBytes = await fsp.readFile(target.filePath);
+      try {
+        currentMtimeMs = (await fsp.stat(target.filePath)).mtimeMs;
+      } catch {
+        // Keep the stat captured while resolving.
+      }
+    } catch (error) {
+      const code = (error as { code?: unknown } | null)?.code;
+      if (code === 'ENOENT' || code === 'ENOTDIR') {
+        currentBytes = null;
+        currentMtimeMs = null;
+      } else {
+        throw error;
+      }
+    }
+  }
+  const currentHash = currentBytes ? sha256Hex(currentBytes) : null;
+
+  if (hasExpected && (!currentBytes || currentHash !== expectedHash)) {
+    throw new HttpError(
+      409,
+      'SVG_CONFLICT',
+      `SVG 文件已被修改，无法按预期版本保存（当前哈希：${currentHash ?? '文件不存在'}），请重新加载后再保存`,
+      {
+        current_hash: currentHash,
+        size: currentBytes ? currentBytes.length : null,
+        mtime: currentBytes ? currentMtimeMs : null,
+      },
+    );
+  }
+
+  let backupRel: string | undefined;
+  if (currentBytes) {
+    try {
+      const backup = await createSvgBackup(runtime.root, relPath, currentBytes);
+      backupRel = backup.relPath;
+    } catch (error) {
+      throw new HttpError(500, 'SVG_BACKUP_FAILED', `备份原 SVG 失败：${errorMessage(error)}`);
+    }
+  }
+
+  try {
+    await writeSvgAtomic(target.filePath, content);
+  } catch (error) {
+    throw new HttpError(500, 'SVG_WRITE_FAILED', `写入 SVG 失败：${errorMessage(error)}`);
+  }
+
+  let mtime = Date.now();
+  try {
+    mtime = (await fsp.stat(target.filePath)).mtimeMs;
+  } catch {
+    // Fall back to the wall clock if the stat raced.
+  }
+  const newBytes = Buffer.from(content, 'utf8');
+  const newHash = sha256Hex(newBytes);
+  const boardId = strField(body, 'board_id') || undefined;
+  const nodeId = strField(body, 'node_id') || undefined;
+
+  if (boardId) {
+    try {
+      const resolvedBoard = (await runtime.store.resolveBoardId(boardId)) ?? boardId;
+      const snapshot = await runtime.store.getSnapshot(
+        resolvedBoard,
+        actorHuman(sessionId || undefined),
+      );
+      let node = nodeId ? snapshot.nodes.find((item) => item.id === nodeId) : undefined;
+      if (!node) {
+        node = snapshot.nodes.find((item) =>
+          (item.outputs ?? []).some((output) => normalizeOutputRelPath(output.path) === relPath),
+        );
+      }
+      if (node?.source) {
+        await runtime.store.refreshFromDisk({ paths: [node.source] });
+      }
+    } catch (error) {
+      deps.logger.warn(`SVG 更新后刷新节点产出失败：${errorMessage(error)}`);
+    }
+  }
+
+  runtime.broadcast({
+    type: 'invalidate',
+    workspaceKey: runtime.root,
+    ...(boardId ? { board_id: boardId } : {}),
+    reason: 'svg-asset-updated',
+    ts: Date.now(),
+  });
+
+  sendJson(res, 200, {
+    ok: true,
+    workspace: runtime.root,
+    path: relPath,
+    hash: newHash,
+    size: newBytes.length,
+    mtime,
+    ...(backupRel ? { backup: backupRel } : {}),
+  });
 }
 
 async function handleEventsGet(
@@ -1064,6 +1288,8 @@ export function createCanvasHttpHandler(
             return await handleSessionsGet(deps, url, res);
           case '/asset':
             return await handleAssetGet(deps, url, res, method);
+          case '/asset/svg':
+            return await handleSvgAssetGet(deps, url, res);
           case '/events':
             return await handleEventsGet(deps, req, res, url, options);
           default:
@@ -1112,6 +1338,10 @@ export function createCanvasHttpHandler(
           case '/acl': {
             const body = await readJsonBody(req);
             return await handleAclPost(deps, body, url, res);
+          }
+          case '/asset/svg': {
+            const body = await readJsonBody(req);
+            return await handleSvgAssetPost(deps, body, url, res);
           }
           default:
             throw new HttpError(404, 'NOT_FOUND', '未知路由');

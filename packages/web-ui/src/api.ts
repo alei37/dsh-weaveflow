@@ -308,3 +308,48 @@ export function postTicketRevoke(workspace: string, ticket_id: string): Promise<
 }
 
 export type { Alert, BoardMeta }
+
+/* ------------------------------------------------------------------ */
+/* SVG workbench (Phase 3)                                             */
+/* ------------------------------------------------------------------ */
+
+export interface SvgAsset {
+  ok: boolean
+  workspace: string
+  path: string
+  content: string
+  size: number
+  mtime: number
+  hash: string
+}
+
+export interface SaveSvgResult {
+  ok: boolean
+  workspace: string
+  path: string
+  hash: string
+  size: number
+  mtime: number
+  backup?: string
+}
+
+/** GET /asset/svg — read a workspace-relative SVG file with its optimistic-concurrency hash. */
+export function getSvgAsset(workspace: string, svgPath: string, sessionId?: string): Promise<SvgAsset> {
+  return request<SvgAsset>('/asset/svg', { params: { workspace, path: svgPath, sessionId }, timeoutMs: 20_000 })
+}
+
+/**
+ * POST /asset/svg — write a workspace-relative SVG file.
+ * Pass `expected_hash` to guard against concurrent edits; omit it for save-as-new.
+ */
+export function saveSvgAsset(input: {
+  workspace: string
+  path: string
+  content: string
+  expected_hash?: string
+  board_id?: string
+  node_id?: string
+  sessionId?: string
+}): Promise<SaveSvgResult> {
+  return request<SaveSvgResult>('/asset/svg', { method: 'POST', body: input, timeoutMs: 60_000 })
+}

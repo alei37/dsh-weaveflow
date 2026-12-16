@@ -9,9 +9,15 @@ import {
   type BoardSnapshot,
   type CanvasOp,
   type NodeSummary,
+  type OutputArtifact,
   type ReferenceSpec,
 } from '@dsh-weaveflow/core/protocol'
 import { NodeDrawer } from './NodeDrawer'
+import {
+  SvgEditorModal,
+  type SvgEditorAssignPayload,
+  type SvgEditorTarget,
+} from './SvgEditorModal'
 import { AssignPopover } from './AssignPopover'
 import { ProposalsPanel, PreviewReview } from './ProposalsPanel'
 import { CreateBoardModal, RenameBoardModal, FilePickerModal, type PickedFile } from './Modals'
@@ -119,6 +125,7 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
   stateRef.current = state
 
   const [drawerNodeId, setDrawerNodeId] = useState<string | null>(null)
+  const [svgEdit, setSvgEdit] = useState<SvgEditorTarget | null>(null)
   const [assignState, setAssignState] = useState<{
     refs: ReferenceSpec[]
     title?: string
@@ -263,10 +270,32 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
     [store],
   )
 
+  const openSvgEditor = useCallback(
+    (nodeId: string, output: Pick<OutputArtifact, 'id' | 'path'> & { caption?: string; mtime?: number | null }) => {
+      const snapshot = snapRef.current
+      if (!snapshot) return
+      const node = snapshot.nodes.find((item) => item.id === nodeId)
+      const matched = node?.outputs.find((item) => item.id === output.id || item.path === output.path)
+      setSvgEdit({
+        workspaceKey: snapshot.workspaceKey,
+        path: matched?.path ?? output.path,
+        mtime: matched?.mtime ?? output.mtime ?? null,
+        nodeId,
+        nodeTitle: node?.title,
+        outputId: matched?.id ?? output.id,
+        boardId: snapshot.board.id,
+        caption: matched?.caption ?? output.caption,
+        sessionId,
+      })
+    },
+    [sessionId],
+  )
+
   const panelApi = useMemo<CanvasPanelApi>(() => {
     const toast = (text: string, kind?: ToastKind) => pushToast(text, kind ?? 'info')
     return {
       openDrawer: (nodeId) => setDrawerNodeId(nodeId),
+      openSvgEditor: (nodeId, outputId, path) => openSvgEditor(nodeId, { id: outputId, path }),
       closeDrawer: () => setDrawerNodeId(null),
       closeDrawerFor: (ids) => setDrawerNodeId((prev) => (prev && ids.includes(prev) ? null : prev)),
       openAssign: (refs, options) => {
@@ -356,7 +385,43 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
         void store.refreshSnapshot()
       },
     }
-  }, [store, sessionId, openLinkPicker, runArrange])
+  }, [store, sessionId, openLinkPicker, runArrange, openSvgEditor])
+
+  const sendSvgToAi = useCallback(
+    (payload: SvgEditorAssignPayload) => {
+      const snapshot = snapRef.current
+      const nodeId = svgEdit?.nodeId ?? payload.nodeId
+      const outputId = svgEdit?.outputId ?? payload.outputId
+      let refs: ReferenceSpec[] = []
+      if (nodeId) {
+        const node = snapshot?.nodes.find((item) => item.id === nodeId)
+        const output = outputId
+          ? node?.outputs.find((item) => item.id === outputId)
+          : node?.outputs.find((item) => item.path === payload.path)
+        if (output) refs = [{ kind: 'node_image', node_id: nodeId, output_id: output.id }]
+        else refs = [{ kind: 'node', node_id: nodeId }]
+      }
+      const instruction = [
+        '请修改工作区中的 SVG 图件，保持其余图元不变；可直接编辑文件，完成后说明改动。',
+        `文件路径：${payload.path}`,
+        nodeId ? `所在节点：${svgEdit?.nodeTitle ? `${svgEdit.nodeTitle} ` : ''}(${nodeId})` : '',
+        `选中图元：${payload.elementCssPath}${payload.elementId ? `（id=${payload.elementId}）` : ''}`,
+        payload.text ? `当前文字：${payload.text}` : '',
+        '当前片段：',
+        '```svg',
+        payload.snippet,
+        '```',
+      ]
+        .filter((line) => line !== '')
+        .join('\n')
+      panelApi.openAssign(refs, {
+        title: `修改 SVG：${basename(payload.path)}`,
+        instruction,
+        targetNodeId: nodeId ?? undefined,
+      })
+    },
+    [panelApi, svgEdit],
+  )
 
   /* ----------------------------- keyboard ------------------------------ */
 
@@ -1008,6 +1073,7 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
                 nodeId={drawerNodeId}
                 onClose={() => setDrawerNodeId(null)}
                 onEditAssign={(refs, options) => panelApi.openAssign(refs, options)}
+                onEditSvg={(output) => (drawerNodeId ? openSvgEditor(drawerNodeId, output) : undefined)}
                 onInsertReference={(refs) => panelApi.insertReference(refs)}
                 onOpenSession={(targetSessionId) => panelApi.openSession(targetSessionId)}
                 onOpenPreview={(previewId) => panelApi.openPreviewReview(previewId)}
@@ -1095,6 +1161,18 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
       ) : null}
 
       {confirmRequest ? <ConfirmDialog request={confirmRequest} onClose={() => setConfirmRequest(null)} /> : null}
+
+      {svgEdit && snap ? (
+        <SvgEditorModal
+          target={svgEdit}
+          onClose={() => setSvgEdit(null)}
+          onToast={(text, kind) => pushToast(text, kind ?? 'info')}
+          onSaved={() => {
+            void store.refreshSnapshot()
+          }}
+          onSendToAi={sendSvgToAi}
+        />
+      ) : null}
 
       <Toasts />
     </div>

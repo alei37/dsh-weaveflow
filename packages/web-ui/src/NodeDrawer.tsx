@@ -67,6 +67,10 @@ export function isImagePath(path: string): boolean {
   return IMAGE_PATH_RE.test(path.split('?')[0] ?? path)
 }
 
+export function isSvgPath(path: string): boolean {
+  return /\.svg$/i.test(path.split('?')[0] ?? path)
+}
+
 const NOTE_KIND_LABELS: Record<string, string> = {
   comment: '批注',
   qc: '质检',
@@ -108,9 +112,10 @@ interface LightboxProps {
   onClose: () => void
   onPin?: (output: OutputArtifact) => void
   onReference?: (output: OutputArtifact) => void
+  onEditSvg?: (output: OutputArtifact) => void
 }
 
-export function Lightbox({ images, index, onIndex, onClose, onPin, onReference }: LightboxProps) {
+export function Lightbox({ images, index, onIndex, onClose, onPin, onReference, onEditSvg }: LightboxProps) {
   useModalEscape(onClose, true)
   const safeIndex = Math.max(0, Math.min(index, images.length - 1))
   const current = images[safeIndex]
@@ -167,6 +172,17 @@ export function Lightbox({ images, index, onIndex, onClose, onPin, onReference }
             >
               <IconQuote size={13} />
               引用此图
+            </button>
+          ) : null}
+          {current.output && onEditSvg && isSvgPath(current.output.path) ? (
+            <button
+              type="button"
+              className="cc-btn cc-btn-sm cc-lightbox-btn cc-svg-open-btn"
+              onClick={() => onEditSvg(current.output!)}
+              title="在 SVG 图件工作台中编辑此文件"
+            >
+              <IconPencil size={13} />
+              编辑 SVG
             </button>
           ) : null}
           <button type="button" className="cc-icon-btn cc-lightbox-close" onClick={onClose} aria-label="关闭">
@@ -356,6 +372,7 @@ export interface NodeDrawerProps {
   nodeId: string
   onClose: () => void
   onEditAssign: (refs: ReferenceSpec[], options?: { title?: string; instruction?: string; targetNodeId?: string }) => void
+  onEditSvg?: (output: OutputArtifact) => void
   onInsertReference: (refs: ReferenceSpec[]) => void
   onOpenSession: (sessionId: string) => void
   onOpenPreview: (previewId: string) => void
@@ -993,6 +1010,17 @@ export function NodeDrawer(props: NodeDrawerProps) {
                         引用
                       </button>
                     ) : null}
+                    {isSvgPath(output.path) && props.onEditSvg ? (
+                      <button
+                        type="button"
+                        className="cc-btn cc-btn-sm cc-gallery-svg-edit"
+                        onClick={() => props.onEditSvg?.(output)}
+                        title="在交互式 SVG 图件工作台中编辑"
+                      >
+                        <IconPencil size={12} />
+                        编辑 SVG
+                      </button>
+                    ) : null}
                     <button type="button" className="cc-btn cc-btn-sm" onClick={() => assignOutput(output)} title="让 AI 基于此产出继续修改">
                       <IconAt size={12} />
                       AI 改
@@ -1575,6 +1603,7 @@ export function NodeDrawer(props: NodeDrawerProps) {
           onClose={() => setLightbox(null)}
           onPin={pinOutput}
           onReference={referenceOutput}
+          onEditSvg={props.onEditSvg}
         />
       ) : null}
     </aside>

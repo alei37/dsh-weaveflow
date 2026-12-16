@@ -14,6 +14,7 @@ export interface AssignState {
 
 export interface CanvasPanelApi {
   openDrawer(nodeId: string): void
+  openSvgEditor(nodeId: string, outputId: string, path: string): void
   closeDrawer(): void
   closeDrawerFor(nodeIds: string[]): void
   openAssign(refs: ReferenceSpec[], options?: { title?: string; instruction?: string; targetNodeId?: string }): void

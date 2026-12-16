@@ -536,12 +536,16 @@ export class CanvasStore {
     const boardId = this.state.activeBoardId
     const sessionId = this.state.sessionId ?? undefined
     const snapshot = this.state.snapshot
-    const baseRev = options.baseRev ?? (boardId ? this.revs.get(boardId) : undefined) ?? snapshot?.rev
+    const explicitBaseRev = options.baseRev
 
     const run = async (): Promise<PatchResult> => {
       if (!workspace || !boardId) {
         return { ok: false, applied: false, board_id: '', error: { code: 'NO_BOARD', message: '当前没有打开的协作画板' } }
       }
+      // Resolve the CAS base at execution time so rapid queued edits (holding
+      // an arrow key, fast inspector edits, duplicate-then-nudge) use the rev
+      // produced by the previous queued patch instead of a stale captured rev.
+      const baseRev = explicitBaseRev ?? this.revs.get(boardId) ?? snapshot?.rev
       try {
         const res = await api.postPatch({ workspace, board_id: boardId, base_rev: baseRev, ops, sessionId })
         const result = res.result

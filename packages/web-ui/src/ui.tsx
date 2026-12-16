@@ -93,7 +93,9 @@ export function useModalEscape(onClose: () => void, active = true): void {
 
 /** True while any overlay registered via useModalEscape is mounted. */
 export function hasOpenModal(): boolean {
-  return modalStack.length > 0
+  if (modalStack.length > 0) return true
+  if (typeof document !== 'undefined' && document.querySelector('.cc-svg-editor')) return true
+  return false
 }
 
 /* -------------------------------- Modal -------------------------------- */

@@ -527,6 +527,9 @@ function FlowInner({ store, state, panel, ghostPreview, snapshot, overlayOpen, p
           },
         })
       },
+      openSvgEditor: (nodeId, outputId, path) => {
+        panel.openSvgEditor(nodeId, outputId, path)
+      },
       beginInteraction: () => {
         interactingRef.current = true
       },

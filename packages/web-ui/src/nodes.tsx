@@ -20,6 +20,7 @@ import {
   IconChevronDown,
   IconChevronRight,
   IconLock,
+  IconPencil,
   IconProposals,
   KindGlyph,
 } from './icons'
@@ -248,6 +249,22 @@ export const CardNode = memo(function CardNode(props: NodeProps) {
               className="cc-card-cover-img"
               fallbackLabel={cover.path}
             />
+            {/\.svg$/i.test(cover.path.split('?')[0] ?? cover.path) && data.actions.openSvgEditor ? (
+              <button
+                type="button"
+                className="cc-cover-svg-btn nodrag nopan"
+                title="在 SVG 图件工作台中编辑"
+                aria-label="编辑 SVG 图件"
+                onMouseDown={(event) => event.stopPropagation()}
+                onDoubleClick={(event) => event.stopPropagation()}
+                onClick={(event) => {
+                  event.stopPropagation()
+                  data.actions.openSvgEditor?.(data.nodeId, cover.id, cover.path)
+                }}
+              >
+                <IconPencil size={12} />
+              </button>
+            ) : null}
             {extraImages > 0 ? <span className="cc-cover-more">+{extraImages}</span> : null}
             {cover.pinned ? (
               <span className="cc-cover-pin" title="封面图">

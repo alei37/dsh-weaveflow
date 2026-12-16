@@ -45,6 +45,7 @@ const actions: FlowActions = {
   updateEdgeLabel() {},
   setEdgeType() {},
   deleteEdge() {},
+  openSvgEditor() {},
   beginInteraction() {},
   endInteraction() {},
 }
