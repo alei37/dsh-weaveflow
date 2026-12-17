@@ -30,6 +30,8 @@ import { pushToast } from './toast'
 import type { CanvasStore } from './store'
 import {
   ACL_MODE_OPTIONS,
+  allowClaimUnassigned,
+  allowClaimUnassignedHint,
   asAutomationView,
   autoAdvanceEnabled,
   autoGrantLabel,
@@ -75,11 +77,13 @@ function normalizeAclState(
   fallbackMode: AclMode,
 ): AclStateResponse {
   const rawAcl = response.acl && typeof response.acl === 'object' ? response.acl : null
+  const rawAllowClaim = (rawAcl as (AclConfig & { allow_claim_unassigned?: unknown }) | null)?.allow_claim_unassigned
   const acl: AclConfig = {
     schema_version: rawAcl?.schema_version ?? 1,
     mode: rawAcl?.mode ?? fallbackMode,
     sessions: rawAcl?.sessions && typeof rawAcl.sessions === 'object' ? rawAcl.sessions : {},
     auto_grants: Array.isArray(rawAcl?.auto_grants) ? rawAcl.auto_grants : [],
+    ...(typeof rawAllowClaim === 'boolean' ? { allow_claim_unassigned: rawAllowClaim } : {}),
   }
   const rawRoles = response.roles && typeof response.roles === 'object' ? response.roles : null
   const roles: RolesConfig = {
@@ -258,6 +262,17 @@ export function CollabSettingsModal({
     void runMutation('clear_auto', { action: 'clear_auto_grants' }, '已清除全部自动授权', '清除自动授权')
   }
 
+  const toggleClaimPolicy = () => {
+    if (!acl) return
+    const next = !allowClaimUnassigned(acl)
+    void runMutation(
+      'claim_policy',
+      { action: 'set_claim_unassigned', allow: next },
+      next ? '已允许普通会话认领未分配的 ready 节点' : '已关闭未分配节点认领',
+      '更新认领策略',
+    )
+  }
+
   const toggleAutoAdvance = async () => {
     if (busyRef.current) return
     const next = !autoAdvanceEnabled(snapshot.graph.automation)
@@ -386,6 +401,26 @@ export function CollabSettingsModal({
               </button>
             )
           })}
+        </div>
+        <div className="cc-settings-toggle-row" style={{ marginTop: 8 }}>
+          <div className="cc-settings-toggle-main">
+            <div className="cc-settings-toggle-title">允许普通会话认领未分配的 ready 节点</div>
+            <div className="cc-settings-toggle-desc">{allowClaimUnassignedHint(acl)}</div>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-label="允许会话认领未分配节点"
+            aria-checked={allowClaimUnassigned(acl)}
+            title={allowClaimUnassigned(acl) ? '点击关闭未分配节点认领' : '点击允许未分配节点认领'}
+            className={cn('cc-settings-switch', allowClaimUnassigned(acl) && 'cc-settings-switch-on')}
+            disabled={!acl || loading || locked}
+            onClick={toggleClaimPolicy}
+          >
+            <span className="cc-settings-switch-thumb">
+              {busy === 'claim_policy' ? <Spinner size={9} /> : null}
+            </span>
+          </button>
         </div>
       </section>
 

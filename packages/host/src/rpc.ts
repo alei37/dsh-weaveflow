@@ -11,7 +11,9 @@
  *        requesting session's roles/capabilities (`board`/`board_id`, `sessionId`).
  *   POST keeps the legacy full-object path (`body.acl`) and adds action-based
  *        edits: `action: 'set_mode' | 'grant_session' | 'revoke_session' |
- *        'clear_auto_grants'` (board_id required; optional actor `sessionId`).
+ *        'clear_auto_grants' | 'set_claim_unassigned'` (board_id required;
+ *        optional actor `sessionId`). `set_claim_unassigned` takes a boolean
+ *        `allow` and persists `allow_claim_unassigned` in acl.yaml.
  *
  * Security:
  *  - writes require `Content-Type: application/json` (415 otherwise) and a
@@ -1201,6 +1203,9 @@ function cloneAclConfig(acl: AclConfig | null | undefined): AclConfig {
     schema_version: typeof acl?.schema_version === 'number' ? acl.schema_version : 1,
     mode: acl?.mode ?? 'role_based',
     sessions,
+    ...(typeof acl?.allow_claim_unassigned === 'boolean'
+      ? { allow_claim_unassigned: acl.allow_claim_unassigned }
+      : {}),
     auto_grants: (acl?.auto_grants ?? []).map((grant) => ({
       ...grant,
       capabilities: [...grant.capabilities],
@@ -1331,11 +1336,17 @@ async function handleAclPost(deps: RpcDeps, body: Record<string, any>, url: URL,
       nextAcl.auto_grants = nextAcl.auto_grants.filter((grant) => grant.session_id !== targetSessionId);
     } else if (action === 'clear_auto_grants') {
       nextAcl.auto_grants = [];
+    } else if (action === 'set_claim_unassigned') {
+      const allow = body.allow;
+      if (typeof allow !== 'boolean') {
+        throw new HttpError(400, 'INVALID_REQUEST', 'allow 必须是布尔值（true / false）');
+      }
+      nextAcl.allow_claim_unassigned = allow;
     } else {
       throw new HttpError(
         400,
         'INVALID_ACTION',
-        `未知 ACL action：${action}（应为 set_mode / grant_session / revoke_session / clear_auto_grants）`,
+        `未知 ACL action：${action}（应为 set_mode / grant_session / revoke_session / clear_auto_grants / set_claim_unassigned）`,
       );
     }
 

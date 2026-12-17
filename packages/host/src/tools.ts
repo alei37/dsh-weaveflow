@@ -21,6 +21,7 @@ import {
   EDGE_TYPES,
   NODE_KINDS,
   NODE_STATUSES,
+  buildNodeNeighbors,
   checkLayout,
   suggestLayout,
   type ActivityEntry,
@@ -46,6 +47,7 @@ import {
   type HostAdapter,
   type HostLoggerLike,
 } from './host-adapter.js';
+import { decorateToolError } from './tool-guidance.js';
 import type { WorkspaceRegistry, WorkspaceRuntime } from './workspaces.js';
 
 const TOOL_NAMES = [
@@ -1447,7 +1449,19 @@ async function readTool(registry: WorkspaceRegistry, args: Record<string, any>, 
     const nodeId = typeof args.node_id === 'string' ? args.node_id.trim() : '';
     if (!nodeId) throw new ToolIssue('INVALID_ARGS', 'node_detail 视图需要 node_id');
     const detail = await runtime.store.getNodeDetail(boardId, nodeId);
-    return safeStringify({ ok: true, ...compactDetail(detail) });
+    // Direct upstream/downstream context is on by default; only an explicit
+    // `include_neighbors: false` opts out (any other non-boolean value keeps it).
+    const includeNeighbors = args.include_neighbors !== false;
+    let neighbors: { upstream: unknown[]; downstream: unknown[] } | undefined;
+    if (includeNeighbors) {
+      const snapshot = await runtime.store.getSnapshot(boardId, actor);
+      neighbors = buildNodeNeighbors(snapshot, nodeId);
+    }
+    return safeStringify({
+      ok: true,
+      ...compactDetail(detail),
+      ...(neighbors ? { upstream: neighbors.upstream, downstream: neighbors.downstream } : {}),
+    });
   }
 
   if (view === 'layout') {
@@ -1531,6 +1545,14 @@ async function patchTool(registry: WorkspaceRegistry, args: Record<string, any>,
   if (!result.ok && result.error) {
     const enriched = enrichInvalidOpError(result.error, args.ops);
     if (enriched !== result.error) result = { ...result, error: enriched };
+    // Permission denials get a ready-to-replay `canvas_propose` fallback while
+    // keeping the original error object intact.
+    result = decorateToolError(result, {
+      tool: 'canvas_patch',
+      boardId,
+      ops: args.ops,
+      ...(baseRev !== undefined ? { baseRev } : {}),
+    });
   }
   runtime.syncWatchers();
   return safeStringify(result);
@@ -1770,6 +1792,10 @@ const READ_PARAMS = {
     board_id: { type: 'string', description: '画板 id；省略则使用默认画板' },
     node_id: { type: 'string', description: 'subgraph / node_detail 视图必填' },
     depth: { type: 'number', description: 'subgraph 视图的邻居层数（1-3，默认 1）' },
+    include_neighbors: {
+      type: 'boolean',
+      description: 'node_detail 是否附带直接上下游上下文，默认 true；设为 false 可精简输出',
+    },
   },
   required: ['view'],
   additionalProperties: false,
@@ -1896,7 +1922,7 @@ export function registerAgentTools(deps: {
       name: 'canvas_read',
       definition: makeTool(
         'canvas_read',
-        '分层读取协作画布（避免上下文爆炸）；先用 canvas_list_boards 确认画板，读取后按需用 canvas_patch / canvas_note_append / canvas_propose：view=briefing 返回行动导向态势简报（进度、ready 可执行节点含 owner_session、阻塞/失败原因与交接字段 blocker_reason/next_action、waiting_review 待审批门、待审提议/预览数、最近 10 条 ops.jsonl 变更摘要；blocker_reason/next_action 可通过 canvas_patch 的 add_node/update_node 写入）；view=summary 返回紧凑拓扑、分组进度（id/label/collapsed/frozen/member_count/done_count）与便签（id/text），不含坐标与正文；subgraph 节点邻域；node_detail 读取节点正文/front matter/批注/指令/产出（修改前先读它）；layout 返回坐标/分组；proposals 返回待审提议与预览。先 briefing/summary 定位，再按需 node_detail。',
+        '分层读取协作画布（避免上下文爆炸）；先用 canvas_list_boards 确认画板，读取后按需用 canvas_patch / canvas_note_append / canvas_propose：view=briefing 返回行动导向态势简报（进度、ready 可执行节点含 owner_session、阻塞/失败原因与交接字段 blocker_reason/next_action、waiting_review 待审批门、待审提议/预览数、最近 10 条 ops.jsonl 变更摘要；blocker_reason/next_action 可通过 canvas_patch 的 add_node/update_node 写入）；view=summary 返回紧凑拓扑、分组进度（id/label/collapsed/frozen/member_count/done_count）与便签（id/text），不含坐标与正文；subgraph 节点邻域；node_detail 读取节点正文/front matter/批注/指令/产出（修改前先读它），默认附带直接上下游上下文 upstream/downstream（include_neighbors=false 可精简）；layout 返回坐标/分组；proposals 返回待审提议与预览。先 briefing/summary 定位，再按需 node_detail。',
         READ_PARAMS,
         (args, exec) => readTool(registry, args, exec),
       ),
@@ -1914,7 +1940,7 @@ export function registerAgentTools(deps: {
       name: 'canvas_patch',
       definition: makeTool(
         'canvas_patch',
-        '用声明式操作修改协作画布（节点属性/正文/交接字段 blocker_reason/next_action、连线、分组、布局、便签、产出物、指令、审批门、画板标题/暂停）。ops 的 oneOf 列出 22 种高频操作的精确字段：add_node / update_node / remove_node / update_node_body / replace_node_lines / add_edge / update_edge / remove_edge / set_board_title / set_paused / add_group / update_group / remove_group / set_node_layout / add_sticky / update_sticky / remove_sticky / attach_artifact / detach_artifact / pin_artifact / append_directive / gate_decision；结构不合法会返回 INVALID_OP 并在 error.details 给出 op_index / expected_fields / field_hints。必须带 base_rev 做并发校验；批量增删节点/连线后建议传 auto_layout=true（或随后调用 canvas_auto_layout）自动整理整板；带 ticket_id 时修改必须严格落在票据范围且不能同时自动排版。不要直接编辑节点的 .md 文件；冻结/解冻仅由人类在画布上操作。',
+        '用声明式操作修改协作画布（节点属性/正文/交接字段 blocker_reason/next_action、连线、分组、布局、便签、产出物、指令、审批门、画板标题/暂停）。ops 的 oneOf 列出 22 种高频操作的精确字段：add_node / update_node / remove_node / update_node_body / replace_node_lines / add_edge / update_edge / remove_edge / set_board_title / set_paused / add_group / update_group / remove_group / set_node_layout / add_sticky / update_sticky / remove_sticky / attach_artifact / detach_artifact / pin_artifact / append_directive / gate_decision；结构不合法会返回 INVALID_OP 并在 error.details 给出 op_index / expected_fields / field_hints。缺少直接写入权限时返回 FORBIDDEN，并附带 hint 与 fallback（可直接复用为 canvas_propose 的参数）。必须带 base_rev 做并发校验；批量增删节点/连线后建议传 auto_layout=true（或随后调用 canvas_auto_layout）自动整理整板；带 ticket_id 时修改必须严格落在票据范围且不能同时自动排版。不要直接编辑节点的 .md 文件；冻结/解冻仅由人类在画布上操作。',
         PATCH_PARAMS,
         (args, exec) => patchTool(registry, args, exec),
       ),

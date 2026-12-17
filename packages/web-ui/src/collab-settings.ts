@@ -53,6 +53,29 @@ const MODE_LABELS: Record<AclMode, string> = {
   strict: '严格模式',
 }
 
+/**
+ * Effective `allow_claim_unassigned` policy: explicit boolean wins; otherwise
+ * role_based defaults to true and other modes default to false.
+ */
+export function allowClaimUnassigned(acl: AclConfig | null | undefined): boolean {
+  if (!acl) return false
+  const raw = (acl as AclConfig & { allow_claim_unassigned?: unknown }).allow_claim_unassigned
+  if (typeof raw === 'boolean') return raw
+  return acl.mode === 'role_based'
+}
+
+export function allowClaimUnassignedHint(acl: AclConfig | null | undefined): string {
+  if (!acl) return '允许普通工作区会话认领未分配的 ready 节点。'
+  const raw = (acl as AclConfig & { allow_claim_unassigned?: unknown }).allow_claim_unassigned
+  const suffix =
+    typeof raw === 'boolean'
+      ? '当前为显式配置。'
+      : acl.mode === 'role_based'
+        ? '角色管控模式默认开启。'
+        : '当前模式默认关闭，可手动开启。'
+  return `允许普通会话认领未分配（owner_session 为空）的 ready 节点：只能将 owner_session 设为自己、status 改为 running 并更新 summary / next_action。${suffix}`
+}
+
 export function modeLabel(mode: AclMode | string | null | undefined): string {
   if (mode === 'open' || mode === 'role_based' || mode === 'strict') return MODE_LABELS[mode]
   return typeof mode === 'string' && mode ? mode : MODE_LABELS.role_based

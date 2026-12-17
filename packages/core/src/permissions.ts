@@ -27,6 +27,7 @@ import {
   type GraphNode,
   type LayoutData,
   type NodeKind,
+  type NodeStatus,
   type NodeSummary,
   type PatchActor,
   type RolesConfig,
@@ -43,6 +44,10 @@ export interface PermissionNodeContext {
   tags: string[];
   owner_session: string | null;
   group_id: string | null;
+  /** Effective parsed node status, when the caller could resolve the node file. */
+  status?: NodeStatus;
+  /** True when the node file exists but was parsed in degraded mode. */
+  degraded?: boolean;
 }
 
 export interface PermissionTarget {
@@ -253,6 +258,89 @@ export function isFrozenTarget(
     return { frozen: false };
   }
   return { frozen: false };
+}
+
+// ---------------------------------------------------------------------------
+// Claiming unassigned ready nodes
+// ---------------------------------------------------------------------------
+
+/**
+ * Whether sessions may claim an unassigned `ready` node in one `update_node`
+ * op. Explicit `true` always allows (even in `strict`); explicit `false` always
+ * denies; when omitted, only `role_based` allows (and `open` needs no claim
+ * rule because sessions are already broadly writable).
+ */
+export function claimUnassignedAllowed(acl: AclConfig): boolean {
+  if (!acl) return false;
+  if (acl.allow_claim_unassigned === true) return true;
+  if (acl.allow_claim_unassigned === false) return false;
+  return acl.mode === 'role_based';
+}
+
+export interface ClaimOpDecision {
+  ok: boolean;
+  reason?: string;
+}
+
+const CLAIM_PATCH_KEYS: ReadonlySet<string> = new Set(['owner_session', 'status', 'summary', 'next_action']);
+
+/**
+ * Validate the narrow "claim an unassigned ready node" operation:
+ * - only a session actor, only `update_node`;
+ * - the ACL must permit claiming (`claimUnassignedAllowed`);
+ * - the target node must exist, be `ready`, not degraded, unowned, and not
+ *   frozen (node or group);
+ * - `patch` must be a non-empty subset of `owner_session`, `status`,
+ *   `summary`, `next_action`, with `owner_session` present and strictly equal
+ *   to the acting session id; `status`, when present, must be `running`;
+ *   `summary` must be a string and `next_action` a string or null.
+ *
+ * The caller still applies the op through the normal pipeline (base_rev,
+ * graph health, format validation and automation are never bypassed).
+ */
+export function isValidClaimOp(
+  op: CanvasOp,
+  actor: PatchActor,
+  node: PermissionNodeContext | null,
+  query: PermissionQuery,
+): ClaimOpDecision {
+  if (!actor || actor.kind !== 'session') return { ok: false, reason: '只有会话可以认领节点' };
+  if (!op || op.op !== 'update_node') return { ok: false, reason: '认领仅支持 update_node 操作' };
+  if (!claimUnassignedAllowed(query?.acl)) return { ok: false, reason: '当前 ACL 未允许会话认领未分配节点' };
+  const sessionId = typeof actor.session_id === 'string' ? actor.session_id : '';
+  if (sessionId === '') return { ok: false, reason: '会话身份缺失' };
+  if (!node || node.id !== op.node_id) return { ok: false, reason: '目标节点不存在' };
+  if (node.status !== 'ready') return { ok: false, reason: '只有 ready 状态的节点可以认领' };
+  if (node.degraded === true) return { ok: false, reason: '节点文件解析降级，不能认领' };
+  const owner = typeof node.owner_session === 'string' ? node.owner_session.trim() : '';
+  if (owner !== '') return { ok: false, reason: '节点已有负责会话' };
+  if (isFrozenTarget({ nodeId: node.id, node }, query.layout).frozen) {
+    return { ok: false, reason: '目标已被人工冻结' };
+  }
+  const rawPatch: unknown = (op as { patch?: unknown }).patch;
+  if (!rawPatch || typeof rawPatch !== 'object' || Array.isArray(rawPatch)) {
+    return { ok: false, reason: '认领补丁不能为空' };
+  }
+  const patch = rawPatch as Record<string, unknown>;
+  const keys = Object.keys(patch);
+  if (keys.length === 0) return { ok: false, reason: '认领补丁不能为空' };
+  for (const key of keys) {
+    if (!CLAIM_PATCH_KEYS.has(key)) return { ok: false, reason: `认领补丁包含不允许的字段：${key}` };
+  }
+  if (!Object.prototype.hasOwnProperty.call(patch, 'owner_session')) {
+    return { ok: false, reason: '认领必须设置 owner_session' };
+  }
+  if (patch.owner_session !== sessionId) return { ok: false, reason: 'owner_session 必须等于当前会话' };
+  if (patch.status !== undefined && patch.status !== 'running') {
+    return { ok: false, reason: '认领时 status 只能设为 running' };
+  }
+  if (patch.summary !== undefined && typeof patch.summary !== 'string') {
+    return { ok: false, reason: 'summary 必须是字符串' };
+  }
+  if (patch.next_action !== undefined && patch.next_action !== null && typeof patch.next_action !== 'string') {
+    return { ok: false, reason: 'next_action 必须是字符串或 null' };
+  }
+  return { ok: true };
 }
 
 // ---------------------------------------------------------------------------
@@ -533,6 +621,16 @@ export function enrichPermissionTarget(
         tags: base && base.tags.length > 0 ? [...base.tags] : [...(resolved.tags ?? [])],
         owner_session: base?.owner_session ?? resolved.owner_session ?? null,
         group_id: base?.group_id ?? resolved.group_id ?? null,
+        ...(resolved.status !== undefined
+          ? { status: resolved.status }
+          : base?.status !== undefined
+            ? { status: base.status }
+            : {}),
+        ...(resolved.degraded !== undefined
+          ? { degraded: resolved.degraded }
+          : base?.degraded !== undefined
+            ? { degraded: base.degraded }
+            : {}),
       };
     }
   }
@@ -563,6 +661,16 @@ export function enrichPermissionTarget(
           tags: existing && existing.tags.length > 0 ? [...existing.tags] : [...(resolved.tags ?? [])],
           owner_session: existing?.owner_session ?? resolved.owner_session ?? null,
           group_id: existing?.group_id ?? resolved.group_id ?? null,
+          ...(resolved.status !== undefined
+            ? { status: resolved.status }
+            : existing?.status !== undefined
+              ? { status: existing.status }
+              : {}),
+          ...(resolved.degraded !== undefined
+            ? { degraded: resolved.degraded }
+            : existing?.degraded !== undefined
+              ? { degraded: existing.degraded }
+              : {}),
         });
       } else if (existing) {
         nodes.push(existing);

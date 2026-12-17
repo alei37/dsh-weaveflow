@@ -147,12 +147,19 @@ import {
   describeOp,
   enrichPermissionTarget,
   isFrozenTarget,
+  isValidClaimOp,
   rolesOfSession,
   sessionCapabilities,
   type OpPermission,
   type PermissionQuery,
   type PermissionTarget,
 } from './permissions';
+import {
+  renderWorkspaceBriefing,
+  type BriefingOtherBoard,
+  type BriefingStatusCounts,
+  type WorkspaceBriefingInput,
+} from './briefing';
 import { TicketStore, splitOpsByTicket } from './tickets';
 import { computeAutoLayout, fallbackGridLayout } from './layout';
 import { computeBoardLayout } from './arrange';
@@ -408,12 +415,6 @@ const NOTE_KIND_ACTIVITY_LABEL: Record<string, string> = {
 
 function posixNormalize(rel: string): string {
   return path.posix.normalize(rel.replace(/\\/g, '/')).replace(/^\.\//, '');
-}
-
-function briefingText(value: unknown, max = 160): string {
-  const text = String(value ?? '').replace(/\s+/g, ' ').trim();
-  if (text.length <= max) return text;
-  return `${text.slice(0, max)}…`;
 }
 
 function isInsideRel(rel: string): boolean {
@@ -733,14 +734,14 @@ export class WorkspaceStore {
   private async writeWorkspaceBriefing(): Promise<void> {
     try {
       if (this.disposed) return;
-      const content = await this.renderWorkspaceBriefing();
+      const content = await this.collectWorkspaceBriefing();
       await this.writeAtomic(BRIEFING_REL, content, { echo: true });
     } catch (error) {
       this.log.warn?.('[weaveflow] 刷新工作区简报失败', error);
     }
   }
 
-  private async renderWorkspaceBriefing(): Promise<string> {
+  private async collectWorkspaceBriefing(): Promise<string> {
     const index = await this.ensureIndex();
     await this.ensureRoles();
     const metas = index.boards;
@@ -748,112 +749,53 @@ export class WorkspaceStore {
       index.default_board && metas.some((meta) => meta.id === index.default_board)
         ? index.default_board
         : (metas.find((meta) => !meta.archived)?.id ?? metas[0]?.id ?? null);
-    const lines: string[] = [];
-    lines.push('# 织流工作区简报', '');
-    lines.push(`> 自动生成于 ${this.nowIso()}，由画板写入自动刷新，请勿手动编辑。`, '');
-    if (!activeId) {
-      lines.push('当前工作区还没有画板。', '');
-      return lines.join('\n').replace(/\n+$/, '\n');
-    }
-    const meta = metas.find((item) => item.id === activeId)!;
-    let state: BoardState | null = null;
-    try {
-      state = await this.ensureBoardState(meta);
-    } catch (error) {
-      this.log.warn?.('[weaveflow] 简报读取画板失败', meta.id, error);
-    }
-    if (!state) {
-      lines.push('## 当前画板', '', `- 画板：${meta.title || meta.id}（${meta.id}）`, `- 路径：\`${meta.path}\``, '');
-    } else {
-      const pending = this.pendingProposalCounts(state);
-      const summaries: NodeSummary[] = [];
-      for (const graphNode of state.graph.nodes) {
-        const node = state.nodes.get(graphNode.id);
-        if (!node) continue;
-        summaries.push(this.summarizeNode(state, graphNode, node, state.layout, pending, {}));
+    let activeBoard: WorkspaceBriefingInput['active_board'] = null;
+    if (activeId) {
+      const meta = metas.find((item) => item.id === activeId)!;
+      let state: BoardState | null = null;
+      try {
+        state = await this.ensureBoardState(meta);
+      } catch (error) {
+        this.log.warn?.('[weaveflow] 简报读取画板失败', meta.id, error);
       }
-      const counts: Record<NodeStatus, number> = {
-        pending: 0,
-        ready: 0,
-        running: 0,
-        waiting_review: 0,
-        blocked: 0,
-        done: 0,
-        failed: 0,
-      };
-      for (const node of summaries) counts[node.status] += 1;
-      const total = summaries.length;
-      const pendingProposals = state.proposals.filter((proposal) => proposal.status === 'pending').length;
-      lines.push(
-        '## 当前画板',
-        '',
-        `- 画板：${state.boardTitle || meta.title || meta.id}（${meta.id}）`,
-        `- 路径：\`${meta.path}\`（画板文件：\`${state.boardMdRel}\`）`,
-        `- 状态：${state.graph.paused === true ? '已暂停自动推进' : '自动推进中'}；rev ${state.rev}`,
-        '',
-        `总进度：${counts.done}/${total}；ready ${counts.ready}、running ${counts.running}、waiting_review ${counts.waiting_review}、blocked ${counts.blocked}、failed ${counts.failed}、pending ${counts.pending}`,
-        `待审批提议：${pendingProposals} 条`,
-        '',
-      );
-
-      const approvals = summaries.filter((node) => node.status === 'waiting_review' && node.kind === 'gate');
-      lines.push('## 待人工审批', '');
-      if (approvals.length === 0) {
-        lines.push('（暂无）');
+      if (!state) {
+        activeBoard = { meta, state: null };
       } else {
-        for (const node of approvals.slice(0, 15)) {
-          const parts = [
-            `- ${briefingText(node.title)}（${node.id}）`,
-            `审批门：${briefingText(node.gate_mode ?? 'human')}`,
-            `来源：\`${node.source}\``,
-          ];
-          if (node.blocker_reason) parts.push(`阻塞原因：${briefingText(node.blocker_reason)}`);
-          if (node.next_action) parts.push(`下一步：${briefingText(node.next_action)}`);
-          if (node.summary) parts.push(`摘要：${briefingText(node.summary)}`);
-          lines.push(parts.join(' · '));
+        const pending = this.pendingProposalCounts(state);
+        const summaries: NodeSummary[] = [];
+        for (const graphNode of state.graph.nodes) {
+          const node = state.nodes.get(graphNode.id);
+          if (!node) continue;
+          summaries.push(this.summarizeNode(state, graphNode, node, state.layout, pending, {}));
         }
-        if (approvals.length > 15) lines.push(`- …等 ${approvals.length} 个待人工审批节点`);
+        const counts: BriefingStatusCounts = {
+          pending: 0,
+          ready: 0,
+          running: 0,
+          waiting_review: 0,
+          blocked: 0,
+          done: 0,
+          failed: 0,
+        };
+        for (const node of summaries) counts[node.status] += 1;
+        activeBoard = {
+          meta,
+          state: {
+            board_title: state.boardTitle || meta.title || meta.id,
+            board_md_rel: state.boardMdRel,
+            paused: state.graph.paused === true,
+            rev: state.rev,
+            counts,
+            pending_proposals: state.proposals.filter((proposal) => proposal.status === 'pending').length,
+            groups: state.layout.groups ?? [],
+            summaries,
+          },
+        };
       }
-      lines.push('');
-
-      const blocked = summaries.filter((node) => node.status === 'blocked' || node.status === 'failed');
-      lines.push('## 阻塞与失败节点', '');
-      if (blocked.length === 0) {
-        lines.push('（暂无）');
-      } else {
-        for (const node of blocked.slice(0, 15)) {
-          const parts = [
-            `- [${node.status}] ${briefingText(node.title)}（${node.id}）`,
-            `来源：\`${node.source}\``,
-          ];
-          if (node.blocker_reason) parts.push(`阻塞原因：${briefingText(node.blocker_reason)}`);
-          else if (node.next_action) parts.push(`下一步：${briefingText(node.next_action)}`);
-          else if (node.summary) parts.push(`摘要：${briefingText(node.summary)}`);
-          lines.push(parts.join(' · '));
-        }
-        if (blocked.length > 15) lines.push(`- …等 ${blocked.length} 个阻塞/失败节点`);
-      }
-      lines.push('');
-
-      const ready = summaries.filter((node) => node.status === 'ready');
-      lines.push('## 可执行下一步', '');
-      if (ready.length === 0) {
-        lines.push('（暂无）');
-      } else {
-        for (const node of ready.slice(0, 15)) {
-          lines.push(
-            `- ${briefingText(node.title)}（${node.id}） · 来源：\`${node.source}\` · 下一步：${briefingText(node.next_action ?? '（未填写）')} · 负责会话：${node.owner_session ? briefingText(node.owner_session) : '（未分配）'}`,
-          );
-        }
-        if (ready.length > 15) lines.push(`- …等 ${ready.length} 个就绪节点`);
-      }
-      lines.push('');
     }
-
-    const others = metas.filter((item) => item.id !== activeId && !item.archived);
-    if (others.length > 0) {
-      lines.push('## 其他画板', '');
-      for (const other of others.slice(0, 15)) {
+    const otherBoards: BriefingOtherBoard[] = [];
+    if (activeId) {
+      for (const other of metas.filter((item) => item.id !== activeId && !item.archived)) {
         let done = 0;
         let total = 0;
         let paused = false;
@@ -867,14 +809,14 @@ export class WorkspaceStore {
         } catch (error) {
           this.log.warn?.('[weaveflow] 简报读取其他画板失败', other.id, error);
         }
-        lines.push(
-          `- ${briefingText(other.title || other.id)}（${other.id}） · 路径：\`${other.path}\` · 进度：${done}/${total}${paused ? ' · 已暂停' : ''}`,
-        );
+        otherBoards.push({ id: other.id, title: other.title || other.id, path: other.path, paused, done, total });
       }
-      if (others.length > 15) lines.push(`- …等 ${others.length} 个画板`);
-      lines.push('');
     }
-    return lines.join('\n').replace(/\n+$/, '\n');
+    return renderWorkspaceBriefing({
+      timestamp: this.nowIso(),
+      active_board: activeBoard,
+      other_boards: otherBoards,
+    });
   }
 
   // -------------------------------------------------------------------------
@@ -1657,6 +1599,7 @@ export class WorkspaceStore {
       status: proposal.status,
       op_count: proposal.ops?.length ?? 0,
       summary: summaries.join('；') + more,
+      ops: clone(proposal.ops ?? []),
     };
   }
 
@@ -3159,6 +3102,7 @@ export class WorkspaceStore {
         tags: runtime?.parsed?.tags ?? [],
         owner_session: runtime?.parsed?.owner_session ?? null,
         group_id: state.layout.nodes[id]?.group_id ?? null,
+        ...(runtime ? { status: nodeStatusOf(runtime), degraded: runtime.parsed?.degraded === true } : {}),
       };
     };
     const targets = info.targets.map((target) => enrichPermissionTarget(target, resolveNode, state.graph));
@@ -3190,10 +3134,11 @@ export class WorkspaceStore {
           target: target.nodeId ?? target.groupId ?? target.edgeId,
         });
       }
+      let denied: CanvasError | null = null;
       for (const requirement of info.requirements) {
         const decision = canAny(actor, requirement, target, query);
         if (!decision.allowed) {
-          return errorObject('FORBIDDEN', decision.reason || `缺少权限：${requirement.join(' 或 ')}`, {
+          denied = errorObject('FORBIDDEN', decision.reason || `缺少权限：${requirement.join(' 或 ')}`, {
             op_index: opIndex,
             op: op.op,
             capability: requirement,
@@ -3202,7 +3147,17 @@ export class WorkspaceStore {
             ...(target.groupId ? { group_id: target.groupId } : {}),
             ...(target.edgeId ? { edge_id: target.edgeId } : {}),
           });
+          break;
         }
+      }
+      if (denied) {
+        // Narrow escape hatch: a session claiming an unassigned ready node in
+        // one update_node op. Normal capability checks above still win when
+        // they pass; freeze was already checked before this point.
+        if (op.op === 'update_node' && actor.kind === 'session' && isValidClaimOp(op, actor, target.node ?? null, query).ok) {
+          continue;
+        }
+        return denied;
       }
     }
     return null;

@@ -1048,7 +1048,7 @@ describe('canAny and enrichPermissionTarget', () => {
     const enriched = enrichPermissionTarget(target, resolver, GRAPH);
     expect(enriched).not.toBe(target);
     expect(target.node).toBeUndefined();
-    expect(enriched.node).toEqual(ctxFor('a'));
+    expect(enriched.node).toEqual({ ...ctxFor('a'), status: 'pending', degraded: false });
     // Without summary data, the existing node context is preserved.
     const existing: PermissionTarget = { nodeId: 'a', node: ctxFor('a') };
     expect(enrichPermissionTarget(existing, () => null, GRAPH).node).toEqual(ctxFor('a'));
@@ -1062,7 +1062,7 @@ describe('canAny and enrichPermissionTarget', () => {
     const enriched = enrichPermissionTarget({ edgeId: 'e1' }, resolver, GRAPH);
     expect(enriched.edgeId).toBe('e1');
     expect(enriched.nodes?.map((n) => n.id)).toEqual(['a', 'b']);
-    expect(enriched.nodes?.[0]).toEqual(ctxFor('a'));
+    expect(enriched.nodes?.[0]).toEqual({ ...ctxFor('a'), status: 'pending', degraded: false });
     // Explicit edge endpoints on the target are used when graph lookup fails (add_edge).
     const newEdge = enrichPermissionTarget({ edge: { id: 'e9', from: 'd', to: 'e' } }, resolver, GRAPH);
     expect(newEdge.nodes?.map((n) => n.id)).toEqual(['d', 'e']);

@@ -369,6 +369,8 @@ export interface ProposalSummary {
   status: Proposal['status'];
   op_count: number;
   summary: string;
+  /** Structured operations of the proposal (for the change list and preview). */
+  ops?: CanvasOp[];
 }
 
 export type TicketTarget =
@@ -481,6 +483,13 @@ export interface AclAutoGrant extends Grant {
 export interface AclConfig {
   schema_version: number;
   mode: AclMode;
+  /**
+   * When true, a session may claim an unassigned `ready` node by updating
+   * `owner_session` (to itself), `status: "running"`, `summary` and
+   * `next_action` in one `update_node` op. Explicit `false` denies; when
+   * omitted, role_based allows and strict denies.
+   */
+  allow_claim_unassigned?: boolean;
   sessions: Record<string, AclSessionBinding>;
   auto_grants: AclAutoGrant[];
 }

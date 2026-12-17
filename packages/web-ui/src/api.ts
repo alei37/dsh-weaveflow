@@ -397,6 +397,7 @@ export interface AclStateResponse {
 
 export type AclAction =
   | { action: 'set_mode'; mode: AclMode }
+  | { action: 'set_claim_unassigned'; allow: boolean }
   | { action: 'grant_session'; session_id: string; roles: string[] }
   | { action: 'revoke_session'; session_id: string }
   | { action: 'clear_auto_grants' }

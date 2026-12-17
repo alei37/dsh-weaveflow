@@ -481,6 +481,9 @@ export function normalizeAcl(value: unknown): { config: AclConfig; issues: Parse
     config: {
       schema_version: asNumber(record.schema_version, 1),
       mode,
+      ...(typeof record.allow_claim_unassigned === 'boolean'
+        ? { allow_claim_unassigned: record.allow_claim_unassigned }
+        : {}),
       sessions,
       auto_grants: autoGrants,
     },
@@ -504,6 +507,9 @@ export function renderAclYaml(config: AclConfig): string {
   const ordered: Record<string, unknown> = {
     schema_version: config.schema_version ?? 1,
     mode: config.mode,
+    ...(typeof config.allow_claim_unassigned === 'boolean'
+      ? { allow_claim_unassigned: config.allow_claim_unassigned }
+      : {}),
     sessions: Object.fromEntries(
       Object.entries(config.sessions).map(([sessionId, binding]) => [
         sessionId,

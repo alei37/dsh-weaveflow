@@ -8,6 +8,8 @@ import type {
 } from '@dsh-weaveflow/core/protocol'
 import {
   ACL_MODE_OPTIONS,
+  allowClaimUnassigned,
+  allowClaimUnassignedHint,
   asAutomationView,
   autoAdvanceEnabled,
   autoGrantLabel,
@@ -346,5 +348,27 @@ describe('automation toggles', () => {
     expect(asAutomationView(null)).toBeNull()
     expect(ruleToggleToast({ on: "status == 'failed'" }, false)).toBe("已暂停自动化规则：status == 'failed'")
     expect(ruleToggleToast({ on: "status == 'done'" }, true)).toBe("已启用自动化规则：status == 'done'")
+  })
+})
+
+
+describe('allow_claim_unassigned policy helper', () => {
+  const base = (over: Record<string, unknown> = {}): AclConfig =>
+    ({ schema_version: 1, mode: 'role_based', sessions: {}, auto_grants: [], ...over }) as AclConfig
+
+  it('defaults true in role_based and false in other modes, explicit boolean wins', () => {
+    expect(allowClaimUnassigned(base())).toBe(true)
+    expect(allowClaimUnassigned(base({ mode: 'open' }))).toBe(false)
+    expect(allowClaimUnassigned(base({ mode: 'strict' }))).toBe(false)
+    expect(allowClaimUnassigned(base({ allow_claim_unassigned: false }))).toBe(false)
+    expect(allowClaimUnassigned(base({ mode: 'strict', allow_claim_unassigned: true }))).toBe(true)
+    expect(allowClaimUnassigned(null)).toBe(false)
+  })
+
+  it('explains whether the current value is explicit or mode-derived', () => {
+    expect(allowClaimUnassignedHint(base())).toContain('角色管控模式默认开启')
+    expect(allowClaimUnassignedHint(base({ allow_claim_unassigned: false }))).toContain('显式配置')
+    expect(allowClaimUnassignedHint(base({ mode: 'strict' }))).toContain('当前模式默认关闭')
+    expect(allowClaimUnassignedHint(null)).toContain('允许普通工作区会话')
   })
 })
