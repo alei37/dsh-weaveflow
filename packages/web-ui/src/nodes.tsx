@@ -33,6 +33,7 @@ import {
   ownerMicroBadge,
 } from './collab'
 import { NodeStatusMenu } from './NodeStatusMenu'
+import { groupOrdinal, groupProgressLabel, groupProgressPercent } from './group-progress'
 import { cn, truncate } from './util'
 
 function gateModeLabel(mode?: string): string {
@@ -533,6 +534,10 @@ export const GroupNode = memo(function GroupNode(props: NodeProps) {
   }
 
   const lane = ((data.laneIndex ?? 0) % 10 + 10) % 10
+  const stageOrder = data.order ?? data.laneIndex ?? 0
+  const doneCount = data.doneCount ?? 0
+  const progressPercent = groupProgressPercent(doneCount, data.memberCount)
+  const progressLabel = groupProgressLabel(doneCount, data.memberCount)
 
   return (
     <div
@@ -546,6 +551,8 @@ export const GroupNode = memo(function GroupNode(props: NodeProps) {
       )}
       style={data.color ? ({ '--cc-group-color': data.color } as React.CSSProperties) : undefined}
       data-group-id={data.groupId}
+      data-group-order={stageOrder}
+      data-group-progress={Math.round(progressPercent)}
     >
       <NodeResizer
         isVisible={Boolean(props.selected) && !data.collapsed}
@@ -574,7 +581,7 @@ export const GroupNode = memo(function GroupNode(props: NodeProps) {
         </button>
         <span className="cc-group-dot" aria-hidden="true" />
         <span className="cc-group-index" aria-hidden="true">
-          {String((data.laneIndex ?? 0) + 1).padStart(2, '0')}
+          {groupOrdinal(stageOrder)}
         </span>
         {editing ? (
           <input
@@ -620,6 +627,17 @@ export const GroupNode = memo(function GroupNode(props: NodeProps) {
             已冻结
           </span>
         ) : null}
+        <span
+          className="cc-group-progress"
+          role="progressbar"
+          aria-label={`分组进度：${progressLabel}`}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={progressPercent}
+          title={`分组进度：${progressLabel}`}
+        >
+          <span className="cc-group-progress-bar" style={{ width: `${progressPercent}%` }} />
+        </span>
       </div>
       {data.collapsed ? (
         <div className="cc-group-collapsed-hint">

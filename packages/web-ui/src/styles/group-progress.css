@@ -1,0 +1,38 @@
+/* Group header reading affordances: a 2px completion track inside the group
+   pill (absolute, no layout shift, no extra border) + a subtle stage ordinal
+   that already uses `.cc-group-index`. */
+.cc-root .cc-group-head {
+  /* Anchor for the absolute progress track below. */
+  position: absolute;
+}
+.cc-root .cc-group-progress {
+  position: absolute;
+  left: 9px;
+  right: 9px;
+  bottom: 2px;
+  height: 2px;
+  border-radius: var(--cc-r-pill);
+  background: color-mix(in srgb, var(--cc-group-color, var(--cc-lane, var(--cc-brand))) 15%, transparent);
+  overflow: hidden;
+  pointer-events: none;
+}
+.cc-root .cc-group-progress-bar {
+  display: block;
+  height: 100%;
+  border-radius: var(--cc-r-pill);
+  background: color-mix(in srgb, var(--cc-group-color, var(--cc-lane, var(--cc-brand))) 72%, transparent);
+  transition: width 0.25s ease;
+}
+.cc-root .cc-group-head .cc-group-index {
+  flex: 0 0 auto;
+  color: color-mix(in srgb, var(--cc-group-color, var(--cc-lane, var(--cc-brand))) 52%, var(--cc-text-3));
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.06em;
+}
+/* Keep the track readable in the far-zoom overview without growing the pill. */
+.cc-flow-wrap.cc-flow-lod-far .cc-group-progress {
+  left: 12px;
+  right: 12px;
+  bottom: 3px;
+  height: 3px;
+}

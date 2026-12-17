@@ -207,6 +207,21 @@ Stage 2 additions: `NodeFrontmatter.blocker_reason?/next_action?`, `ParsedNode.b
 `AutomationRule.enabled?` (false skips rule in `runAutomation`; preserved by graph parse + `set_automation`),
 `BRIEFING_REL = '.dsh-canvas/BRIEFING.md'`. `emit()` schedules a coalesced 250ms debounced briefing refresh
 (caught/logged; `flushWorkspaceBriefing()` cancels the timer and awaits in-flight + queued work).
+
+Stage S1 (AI visibility): briefing rendering extracted into pure `packages/core/src/briefing.ts`
+(`renderWorkspaceBriefing(input)`, `WorkspaceBriefingInput`, `BriefingBoardState`, `BriefingActiveBoard`,
+`BriefingOtherBoard`, `BriefingStatusCounts`); store gathers via `collectWorkspaceBriefing` and calls the renderer.
+Section order: `## 当前画板` (含 `阶段进度：label done/total · …` 与未分组统计) → `## 待人工审批` →
+`## 进行中` (running 节点标题/ID、负责会话、摘要截断 80、source、可选 next_action；无则 `（暂无）`，上限 15 + 溢出) →
+`## 阻塞与失败节点` → `## 可执行下一步` → `## 其他画板` → `## AI 协作约定`.
+Neighbors: `packages/core/src/node-context.ts` exports `buildNodeNeighbors(snapshot,nodeId)` => `{ upstream, downstream }`;
+upstream/ downstream entry fields plus edge `condition/label/edge_type`; upstream adds `summary/outputs[{path,caption}]/latest_review_verdict`
+(kind review only); one entry per direct edge; missing endpoints skipped; unknown node → empty arrays.
+Claim: `AclConfig.allow_claim_unassigned?: boolean`; `permissions.ts` exports `claimUnassignedAllowed(acl)` (explicit true
+wins, explicit false denies, else mode==='role_based') and `isValidClaimOp(op, actor, node, query)` (session update_node;
+ready, non-degraded, unassigned, non-frozen node/group; patch non-empty subset of `{owner_session,status,summary,next_action}`;
+owner_session === actor.session_id; status if present === 'running'); store `checkOpPermissions` checks normal permission
+first and only falls back to claim when denied; freeze loop remains first. `PermissionNodeContext.status?/degraded?` added.
 `PatchOptions.actor` is required. `base_rev` is `options.base_rev`.
 
 ## 2. HTTP API (`packages/host/src/rpc.ts`)
@@ -244,7 +259,8 @@ Responses: `{ ok: true, ... }` / `{ ok: false, error: { code, message, details? 
   sessions: SessionInfo[], my_roles: string[], my_capabilities: string[], auto_grants: AclAutoGrant[] }`
   (404 `BOARD_NOT_FOUND` for unknown board; session caps via `getSnapshot` best-effort).
 - `POST /acl` legacy `{ workspace, board_id, acl }` → `{ ok, result }` (full object, unchanged).
-  Action form `{ workspace, board_id, sessionId?, action, ... }` → `{ ok, result, acl?, error? }`:
+  Action form `{ workspace, board_id, sessionId?, action, ... }` → `{ ok, result, acl?, error? }`
+  (`set_claim_unassigned { allow: boolean }` added by S1; 400 `INVALID_REQUEST` for non-boolean):
   `set_mode { mode: open|role_based|strict }` (400 `INVALID_MODE`), `grant_session { session_id, roles? }`
   (role validated against `roles.roles`; default `worker` else first role; union existing roles;
   400 `INVALID_ROLE` + `details.available_roles`), `revoke_session { session_id }` (drops binding +
@@ -316,6 +332,13 @@ Session resolution: client sends `sessionId`; host resolves `cwd` via
   `view="briefing"` and enriches `summary` with `groups`/`notes`;
   `canvas_create_board` wraps `store.createBoardForAgent`; `canvas_auto_layout`
   wraps `store.autoLayout`; `canvas_patch` accepts `auto_layout?: boolean`.
+  Stage S1: `canvas_read` adds `include_neighbors` (boolean, default true for `view="node_detail"`); the response merges
+  top-level `upstream`/`downstream` from `buildNodeNeighbors(snapshot,nodeId)` (omitted only when explicitly false;
+  `NODE_NOT_FOUND` unchanged). `packages/host/src/tool-guidance.ts` decorates `canvas_patch` FORBIDDEN write-capability
+  errors with `hint` + `fallback: { tool: 'canvas_propose', arguments: { board_id, reason, ops, base_rev? }, note }`
+  (arguments accepted by canvas_propose; original error object preserved; FROZEN_BY_HUMAN / admin-only / human-only gate /
+  non-permission errors are not decorated). `POST /acl` action `set_claim_unassigned` persists `allow_claim_unassigned`.
+  `ProposalSummary.ops?: CanvasOp[]` now cloned into snapshots for client-side proposal diff/preview.
   Stage 2: `AGENT_OPS` now covers 22 ops: the original 12 plus `remove_node`, `update_group`,
   `remove_group`, `add_sticky`, `update_sticky`, `remove_sticky`, `detach_artifact`,
   `pin_artifact`, `set_board_title`, `set_paused`; `add_node.node` / `update_node.patch`
@@ -361,6 +384,29 @@ Session resolution: client sends `sessionId`; host resolves `cwd` via
   `.cc-drawer-handoff` with `blocker_reason` / `next_action`; `.cc-modal-backdrop`
   is `position: absolute` inside `.cc-root` with `.cc-modal` `max-width/height: 100%`
   so modals stay within narrow sidebar panels.
+- Stage S2 (human co-management): `handoff-edit.ts` + `HandoffEditor.tsx` (NodeDrawer inline editor for
+  status/owner_session/blocker_reason/next_action; `buildHandoffPatch` only changed keys, blank→null, single update_node op);
+  `proposal-changes.ts` + `ProposalDiffView.tsx` (structured change list for all 26 ops, counts; fallback hint for old
+  proposals without ops); `proposal-preview.ts` (`buildProposalPreview` synthetic Preview with only added ids in
+  `visual.changed`, `affectedNodeIds/EdgeIds/GroupIds`, `decorateProposalElements`, `proposalPreviewBanner`;
+  `ProposalsPanel` props `onPreviewProposal`/`previewingProposalId`; CanvasPanel `proposalPreviewId` banner/ghost wiring;
+  CanvasBoard prop `proposalPreview`); `NodeStatusMenu.tsx` shared card/list status popover (compact variant);
+  `ListAssignButton.tsx` + CanvasListView `onQuickStatus`/`onAssignNode`; `status-actions.ts`; new CSS modules
+  `styles/{handoff-editor,proposal-diff,proposal-preview,list-actions}.css` concatenated by `scripts/build-styles.mjs`.
+  Ghost edge handle fix: `buildGhostElements` picks `sourceHandle = ghost ? 'out' : 'right'`, `targetHandle = ghost ? 'in' : 'left'`.
+- Stage S3 (narrow topbar, flow reading): `attention.ts` (`buildAttentionSummary(snapshot)` => gates/issues/proposals/previews + counts.total,
+  incident labels/reasons); `topbar-model.ts` (connection/progress/filter labels, more indicator dot); `CanvasTopbar.tsx` owns the whole
+  44px topbar and local overlays: resident controls only board switch (`.cc-board-select` + progress track/count), view toggle
+  (`.cc-view-toggle`), 需我处理 (`.cc-attention-btn` + `.cc-attention-count`, opens `.cc-attention-pop`), and `.cc-more-btn` opening
+  `.cc-topbar-menu.cc-topbar-menu-rich` with sections 快捷操作 / 视角透镜 / 筛选 / 阶段快速跳转 / 画布操作 / 连接状态; legacy always-visible
+  topbar controls removed from DOM; search/activity popovers remain owned by CanvasPanel. `CanvasPanel` only wires props/handlers.
+  `group-progress.ts` (`groupProgressPercent`, `groupOrdinal`, `groupProgressLabel`, `clampGroupPercent`); `flow.ts` adds
+  `GroupNodeData.order` (layout.groups index) and fixes ghost-edge handles (`sourceHandle = ghost ? 'out' : 'right'`,
+  `targetHandle = ghost ? 'in' : 'left'` from Stage S2/S3); `nodes.tsx` GroupNode renders `.cc-group-index` + `.cc-group-progress[role=progressbar]`
+  > `.cc-group-progress-bar` (2px, data-group-order/progress on `.cc-group`); `focus-hint.ts` + `DependencyFocusHint.tsx`
+  (`dependencyFocusHint(chain)` => `聚焦依赖链：N 上游 · M 下游 · Esc 退出` or null; `.cc-focus-hint` inside `.cc-flow-wrap`,
+  exit button calls `clearSelection`); new CSS modules `styles/{topbar,topbar-popovers,group-progress,focus-hint}.css`.
+  `styles.ts` now concatenates XYFlow + app.css + sorted `styles/*.css` (8 modules).
 - Phase 3 SVG workbench: `SvgEditorModal.tsx` (full-viewport `.cc-svg-editor`
   fixed overlay inside `.cc-root`, z-index 90; inline sanitized SVG DOM,
   layers/inspector/undo/source/save/conflict/AI handoff), pure helpers in

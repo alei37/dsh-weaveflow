@@ -1,0 +1,218 @@
+/* Stage 3 — topbar resident row.
+   The single 44px row keeps only four controls at every width:
+   board switch (+ compact progress badge), 画布/清单 toggle, 「需我处理」,
+   「⋯」 more menu. Board title truncates; all controls shrink cleanly to fit
+   a 400px sidebar (target 480px: 4 controls within ~440px, no overflow). */
+
+.cc-topbar {
+  gap: 6px;
+  padding: 0 8px;
+}
+/* Keep topbar popovers above the canvas drawer/sheet (z 40/42) while staying
+   below modals (z 100) and the search/activity popovers (z 70). */
+.cc-root .cc-topbar {
+  z-index: 45;
+}
+.cc-topbar-left {
+  flex: 1 1 auto;
+  min-width: 0;
+  gap: 6px;
+}
+.cc-topbar-right {
+  flex: 0 0 auto;
+  gap: 4px;
+  min-width: 0;
+}
+
+/* Board switch: flexible title with ellipsis + progress badge with tiny track */
+.cc-topbar .cc-board-switch {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: min(232px, 100%);
+}
+.cc-topbar .cc-board-select {
+  max-width: 100%;
+  min-width: 0;
+  height: 30px;
+  gap: 5px;
+  padding: 0 6px 0 8px;
+  overflow: hidden;
+}
+.cc-topbar .cc-board-select-title {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 132px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cc-topbar .cc-board-select-count {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: center;
+  flex: 0 0 auto;
+  gap: 2px;
+  min-width: 31px;
+  height: auto;
+  padding: 3px 6px 4px;
+  border-radius: 8px;
+  font-weight: 650;
+  line-height: 1;
+}
+.cc-board-select-count-text {
+  display: block;
+  color: var(--cc-text-2);
+  font-size: 9.5px;
+  line-height: 1.05;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.cc-board-select-count-track {
+  display: block;
+  width: 100%;
+  height: 2px;
+  border-radius: var(--cc-r-pill);
+  background: color-mix(in srgb, var(--cc-brand) 18%, var(--cc-border));
+  overflow: hidden;
+}
+.cc-board-select-count-bar {
+  display: block;
+  height: 100%;
+  border-radius: var(--cc-r-pill);
+  background: var(--cc-brand);
+  transition: width 0.25s ease;
+}
+
+/* Compact view toggle (labels hide at narrow container widths via existing rules) */
+.cc-topbar .cc-view-toggle {
+  flex: 0 0 auto;
+  height: 30px;
+  padding: 2px;
+  gap: 1px;
+  border-radius: 10px;
+}
+.cc-topbar .cc-view-toggle-btn {
+  height: 24px;
+}
+
+/* 「需我处理」 focus button + live count badge */
+.cc-attention-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  flex: 0 0 auto;
+  height: 30px;
+  padding: 0 7px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--cc-text-2);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+.cc-attention-btn:hover {
+  background: var(--cc-hover);
+  color: var(--cc-text);
+}
+.cc-attention-btn-open {
+  background: var(--cc-brand-soft);
+  border-color: color-mix(in srgb, var(--cc-brand) 24%, transparent);
+  color: var(--cc-brand);
+}
+.cc-attention-btn-open:hover {
+  background: color-mix(in srgb, var(--cc-brand) 16%, transparent);
+  color: var(--cc-brand);
+}
+.cc-attention-icon {
+  flex: 0 0 auto;
+}
+.cc-attention-label {
+  font-size: 11.5px;
+  line-height: 1;
+}
+.cc-attention-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  border-radius: var(--cc-r-pill);
+  background: var(--cc-bg-soft);
+  color: var(--cc-text-2);
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+.cc-attention-btn-pending {
+  color: var(--cc-text);
+}
+.cc-attention-btn-pending .cc-attention-count {
+  background: var(--cc-danger);
+  color: #fff;
+}
+.cc-attention-btn-pending.cc-attention-btn-open .cc-attention-count {
+  background: var(--cc-brand);
+  color: var(--cc-on-brand);
+}
+
+/* ⋯ button + filter indicator dot */
+.cc-more-btn {
+  position: relative;
+}
+.cc-more-dot {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--cc-brand);
+  box-shadow: 0 0 0 2px var(--cc-bg);
+  pointer-events: none;
+}
+
+/* Narrow sidebar tuning (target 480px / min 400px) */
+@container cc-canvas (max-width: 560px) {
+  .cc-topbar {
+    gap: 4px;
+    padding: 0 6px;
+  }
+  .cc-topbar-right {
+    gap: 2px;
+  }
+  .cc-topbar .cc-board-select {
+    gap: 4px;
+    padding: 0 5px 0 6px;
+  }
+  .cc-topbar .cc-board-select-title {
+    max-width: 120px;
+  }
+  .cc-attention-btn {
+    gap: 4px;
+    padding: 0 6px;
+  }
+}
+@container cc-canvas (max-width: 380px) {
+  .cc-attention-label {
+    display: none;
+  }
+}
+@container cc-canvas (min-width: 900px) {
+  .cc-topbar .cc-board-switch {
+    max-width: min(360px, 100%);
+  }
+  .cc-topbar .cc-board-select-title {
+    max-width: 280px;
+  }
+}

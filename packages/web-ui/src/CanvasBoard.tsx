@@ -62,6 +62,7 @@ import {
 import { EDGE_TYPES_MAP, requestEdgeEdit } from './edges'
 import { NODE_TYPES } from './nodes'
 import { dependencyChain } from './collab'
+import { DependencyFocusHint } from './DependencyFocusHint'
 import {
   arrangeBoardWithGroups,
   arrangeNodesWithElk,
@@ -2221,6 +2222,8 @@ function FlowInner({ store, state, panel, ghostPreview, proposalPreview, snapsho
           </button>
         </div>
       ) : null}
+
+      <DependencyFocusHint chain={connectFrom ? null : dependency} onExit={clearSelection} />
 
       {built.nodes.length === 0 && built.edges.length === 0 && !ghostPreview && !proposalPreview ? (
         <div className="cc-canvas-empty">

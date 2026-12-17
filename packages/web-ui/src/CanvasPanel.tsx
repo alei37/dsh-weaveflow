@@ -17,6 +17,8 @@ import {
 } from '@dsh-weaveflow/core/protocol'
 import { NodeDrawer } from './NodeDrawer'
 import { CanvasListView } from './CanvasListView'
+import { CanvasTopbar } from './CanvasTopbar'
+import { buildAttentionSummary } from './attention'
 import {
   SvgEditorModal,
   type SvgEditorAssignPayload,
@@ -39,39 +41,22 @@ import {
   CanvasIcon,
   IconActivity,
   IconAlert,
-  IconAt,
   IconCanvas,
-  IconChevronDown,
   IconEye,
-  IconEyeOff,
-  IconFilter,
   IconInfo,
-  IconList,
-  IconMessage,
-  IconMore,
   IconPause,
-  IconPencil,
-  IconPin,
-  IconPlay,
   IconPlus,
-  IconProposals,
   IconRefresh,
-  IconRedo,
   IconSearch,
-  IconSettings,
-  IconTrash,
-  IconUndo,
-  IconUser,
   IconX,
 } from './icons'
-import { attachStore, useCanvasStore, type Lens } from './store'
+import { attachStore, useCanvasStore } from './store'
 import { computePhases } from './phases'
 import { useThemeMode } from './theme'
 import { composeLocalReferenceText } from './refs'
 import { insertIntoComposer, openSessionInHost } from './dsh'
 import { getActivity } from './api'
 import {
-  STATUS_FILTERS,
   activityActorLabel,
   activityNodeTarget,
   boardProgress,
@@ -110,12 +95,6 @@ export interface CanvasPanelProps {
   sessionId: string
   boardId?: string | null
 }
-
-const LENS_OPTIONS: Array<{ id: Lens; label: string; icon: React.ReactNode; title: string }> = [
-  { id: 'status', label: '状态', icon: <IconInfo size={13} />, title: '按节点状态着色' },
-  { id: 'owner', label: '负责人', icon: <IconUser size={13} />, title: '按负责人着色' },
-  { id: 'review', label: '评审', icon: <IconMessage size={13} />, title: '突出评审结论、批注与告警' },
-]
 
 const SEARCH_FIELD_LABELS: Record<SearchHit['field'], string> = {
   title: '标题',
@@ -177,9 +156,6 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
   const [createOpen, setCreateOpen] = useState(false)
   const [renameBoardId, setRenameBoardId] = useState<string | null>(null)
   const [linkPicker, setLinkPicker] = useState<LinkPickerState | null>(null)
-  const [boardMenuId, setBoardMenuId] = useState<string | null>(null)
-  const [boardMenuOpen, setBoardMenuOpen] = useState(false)
-  const [topMenuOpen, setTopMenuOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [recoveredDismissed, setRecoveredDismissed] = useState(false)
   const themeMode = useThemeMode()
@@ -187,7 +163,6 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
   const focusNodeRef = useRef<CanvasFocusHandler | null>(null)
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all')
   const [viewMode, setViewMode] = useState<'canvas' | 'list'>('canvas')
-  const [filterMenuOpen, setFilterMenuOpen] = useState(false)
   const [searchOpen, setSearchOpen] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
   const [searchIndex, setSearchIndex] = useState(0)
@@ -210,18 +185,13 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
   const renameTarget = renameBoardId ? state.boards.find((board) => board.id === renameBoardId) ?? null : null
   const phases = useMemo(() => computePhases(snap), [snap])
   const progress = useMemo(() => boardProgress(snap), [snap])
+  const attention = useMemo(() => buildAttentionSummary(snap), [snap])
   const filterMatch = useMemo(() => statusFilterMatch(snap, statusFilter), [snap, statusFilter])
   const filterCountMap = useMemo(() => filterCounts(snap), [snap])
-  const activeFilterMeta = STATUS_FILTERS.find((filter) => filter.id === statusFilter) ?? STATUS_FILTERS[0]!
   const searchHits = useMemo(
     () => (searchOpen ? searchBoard(snap, searchQuery, { limit: 12 }) : []),
     [searchOpen, snap, searchQuery],
   )
-  const [activePhaseId, setActivePhaseId] = useState<string | null>(null)
-
-  useEffect(() => {
-    setActivePhaseId((prev) => (prev && phases.some((phase) => phase.id === prev) ? prev : (phases[0]?.id ?? null)))
-  }, [phases])
 
   /* ------------------------------- overlays ---------------------------- */
 
@@ -232,9 +202,6 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
     setGhostPreviewId(null)
     setProposalPreviewId(null)
     setAssignState(null)
-    setBoardMenuId(null)
-    setBoardMenuOpen(false)
-    setTopMenuOpen(false)
     setSettingsOpen(false)
     setRecoveredDismissed(false)
     setSearchOpen(false)
@@ -244,7 +211,6 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
     setActivityEntries([])
     setActivityError(null)
     setActivityLoading(false)
-    setFilterMenuOpen(false)
     setStatusFilter('all')
   }, [state.activeBoardId])
 
@@ -523,12 +489,14 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
 
   const openSearch = useCallback(() => {
     if (!snapRef.current) return
-    setBoardMenuOpen(false)
-    setTopMenuOpen(false)
     setActivityOpen(false)
-    setFilterMenuOpen(false)
     setSearchOpen(true)
     setSearchIndex(0)
+  }, [])
+
+  const toggleActivity = useCallback(() => {
+    setSearchOpen(false)
+    setActivityOpen((open) => !open)
   }, [])
 
   const selectSearchHit = useCallback(
@@ -557,15 +525,25 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
     setViewMode(next)
     setSearchOpen(false)
     setActivityOpen(false)
-    setFilterMenuOpen(false)
-    setBoardMenuOpen(false)
-    setTopMenuOpen(false)
   }, [])
 
   const locateFromList = useCallback((nodeId: string) => {
     setViewMode('canvas')
     window.setTimeout(() => focusNodeRef.current?.({ kind: 'node', id: nodeId }), 90)
   }, [])
+
+  /** Topbar attention entries locate a node on the canvas (switching out of list view first). */
+  const locateNodeFromTopbar = useCallback(
+    (nodeId: string) => {
+      if (viewMode === 'list') {
+        setViewMode('canvas')
+        window.setTimeout(() => focusNodeRef.current?.({ kind: 'node', id: nodeId }), 90)
+        return
+      }
+      focusNodeRef.current?.({ kind: 'node', id: nodeId })
+    },
+    [viewMode],
+  )
 
   const gateDecisionFromList = useCallback(
     (nodeId: string, decision: 'approve' | 'reject') => {
@@ -698,20 +676,7 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
           setActivityOpen(false)
           return
         }
-        if (filterMenuOpen) {
-          setFilterMenuOpen(false)
-          return
-        }
         if (hasOpenModal()) return
-        if (topMenuOpen) {
-          setTopMenuOpen(false)
-          return
-        }
-        if (boardMenuOpen || boardMenuId) {
-          setBoardMenuOpen(false)
-          setBoardMenuId(null)
-          return
-        }
         if (drawerNodeId) {
           event.preventDefault()
           setDrawerNodeId(null)
@@ -747,26 +712,22 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [store, boardMenuId, boardMenuOpen, topMenuOpen, drawerNodeId, searchOpen, activityOpen, filterMenuOpen, openSearch])
+  }, [store, drawerNodeId, searchOpen, activityOpen, openSearch])
 
   /* ------------------------ board menu click-away ----------------------- */
 
   useEffect(() => {
-    if (!boardMenuId && !boardMenuOpen && !topMenuOpen && !activityOpen && !searchOpen && !filterMenuOpen) return
+    if (!activityOpen && !searchOpen) return
     const onDown = (event: MouseEvent) => {
       const target = event.target as Element | null
       const closest = (selector: string): boolean =>
         Boolean(target && typeof target.closest === 'function' && target.closest(selector))
-      if (boardMenuOpen && !closest('.cc-board-menu') && !closest('.cc-board-select')) setBoardMenuOpen(false)
-      if (topMenuOpen && !closest('.cc-topbar-menu') && !closest('.cc-top-more')) setTopMenuOpen(false)
-      if (boardMenuId && !closest('.cc-board-option-menu')) setBoardMenuId(null)
-      if (activityOpen && !closest('.cc-activity-pop') && !closest('.cc-activity-btn')) setActivityOpen(false)
-      if (searchOpen && !closest('.cc-search-pop') && !closest('.cc-search-btn')) setSearchOpen(false)
-      if (filterMenuOpen && !closest('.cc-filter-pop') && !closest('.cc-filter-btn')) setFilterMenuOpen(false)
+      if (activityOpen && !closest('.cc-activity-pop')) setActivityOpen(false)
+      if (searchOpen && !closest('.cc-search-pop')) setSearchOpen(false)
     }
     document.addEventListener('mousedown', onDown, true)
     return () => document.removeEventListener('mousedown', onDown, true)
-  }, [boardMenuId, boardMenuOpen, topMenuOpen, activityOpen, searchOpen, filterMenuOpen])
+  }, [activityOpen, searchOpen])
 
   /* ------------------------------- helpers ----------------------------- */
 
@@ -790,17 +751,14 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
   }
 
   const togglePin = (board: BoardListing) => {
-    setBoardMenuId(null)
     void store.updateBoardMeta(board.id, { pinned: !board.pinned })
   }
 
   const toggleArchive = (board: BoardListing) => {
-    setBoardMenuId(null)
     void store.updateBoardMeta(board.id, { archived: !board.archived })
   }
 
   const askDeleteBoard = (board: BoardListing) => {
-    setBoardMenuId(null)
     panelApi.confirm({
       title: `删除画板「${board.title || board.id}」？`,
       message: '将删除画板文件及其拓扑/布局记录；节点引用的 Markdown 文件不会被删除。',
@@ -835,32 +793,15 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
 
   /* ------------------------------ derived ------------------------------ */
 
-  const pendingProposalCount = snap
-    ? (snap.proposals ?? []).filter((proposal) => proposal.board_id === snap.board.id && proposal.status === 'pending').length
-    : 0
-  const pendingPreviewCount = snap
-    ? (snap.previews ?? []).filter((preview) => preview.board_id === snap.board.id && preview.status === 'pending').length
-    : 0
   const alertCount = snap ? (snap.alerts ?? []).length : 0
-  const pendingTotal = pendingProposalCount + pendingPreviewCount + alertCount
   const defaultProposalsTab: ProposalsTab =
-    pendingProposalCount > 0 ? 'proposals' : pendingPreviewCount > 0 ? 'previews' : alertCount > 0 ? 'alerts' : 'proposals'
-  const connectionLabel =
-    state.connection === 'online'
-      ? '实时同步'
-      : state.connection === 'connecting'
-        ? '连接中…'
-        : state.connection === 'reconnecting'
-          ? '重连中…'
-          : '离线'
-  const connectionTitle =
-    state.connection === 'online'
-      ? '已通过 SSE 与画板服务保持实时同步'
-      : state.connection === 'reconnecting'
-        ? '实时连接断开，正在自动重连…'
-        : state.connection === 'connecting'
-          ? '正在建立实时连接…'
-          : '尚未连接实时通道'
+    attention.counts.proposals > 0
+      ? 'proposals'
+      : attention.counts.previews > 0
+        ? 'previews'
+        : alertCount > 0
+          ? 'alerts'
+          : 'proposals'
 
   const banners: React.ReactNode[] = []
   if (snap) {
@@ -1029,488 +970,49 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
 
   return (
     <div className="cc-root cc-panel" data-session-id={sessionId} data-cc-theme={themeMode}>
-      <header className="cc-topbar" aria-label="画布顶栏">
-        <div className="cc-topbar-left">
-          <div className="cc-board-switch">
-            <button
-              type="button"
-              className="cc-board-select"
-              aria-haspopup="menu"
-              aria-expanded={boardMenuOpen}
-              title="切换画板"
-              onClick={() => {
-                setBoardMenuId(null)
-                setTopMenuOpen(false)
-                setBoardMenuOpen((open) => !open)
-              }}
-            >
-              {activeBoard?.pinned ? (
-                <IconPin size={12} className="cc-board-select-pin" />
-              ) : (
-                <CanvasIcon size={14} className="cc-board-select-icon" />
-              )}
-              <span className="cc-board-select-title">{activeBoard?.title || activeBoardId || '未选择画板'}</span>
-              {activeBoard ? (
-                <span className="cc-board-select-count">
-                  {activeBoard.done_count}/{activeBoard.node_count}
-                </span>
-              ) : null}
-              <IconChevronDown size={13} className="cc-board-select-caret" />
-            </button>
-            {boardMenuOpen ? (
-              <div
-                className="cc-board-menu"
-                role="menu"
-                aria-label="画板列表"
-                onMouseDown={(event) => event.stopPropagation()}
-              >
-                {boards.length === 0 ? <div className="cc-board-menu-empty">还没有画板</div> : null}
-                {boards.map((board) => {
-                  const active = board.id === activeBoardId
-                  return (
-                    <div className={cn('cc-board-option', active && 'cc-board-option-active')} key={board.id}>
-                      <button
-                        type="button"
-                        role="menuitemradio"
-                        aria-checked={active}
-                        className="cc-board-option-main"
-                        onClick={() => {
-                          setBoardMenuOpen(false)
-                          setBoardMenuId(null)
-                          if (!active) void store.selectBoard(board.id)
-                        }}
-                        title={`${board.title || board.id} · ${board.node_count} 个节点${board.archived ? ' · 已归档' : ''}${board.paused ? ' · 已暂停' : ''}`}
-                      >
-                        {board.pinned ? <IconPin size={12} className="cc-board-option-pin" /> : null}
-                        <span className="cc-board-option-title">{board.title || board.id}</span>
-                        {board.error ? <IconAlert size={12} className="cc-board-option-warn" /> : null}
-                        {board.archived ? <span className="cc-board-option-meta">归档</span> : null}
-                        {board.paused ? <span className="cc-board-option-meta">暂停</span> : null}
-                        <span className="cc-board-option-meta">
-                          {board.done_count}/{board.node_count}
-                        </span>
-                      </button>
-                      <button
-                        type="button"
-                        className="cc-board-option-more"
-                        aria-label={`${board.title || board.id} 的画板操作`}
-                        title="画板操作"
-                        aria-haspopup="menu"
-                        aria-expanded={boardMenuId === board.id}
-                        onClick={(event) => {
-                          event.stopPropagation()
-                          setBoardMenuId((prev) => (prev === board.id ? null : board.id))
-                        }}
-                      >
-                        <IconMore size={13} />
-                      </button>
-                      {boardMenuId === board.id ? (
-                        <div
-                          className="cc-board-option-menu cc-boardtab-menu"
-                          role="menu"
-                          onMouseDown={(event) => event.stopPropagation()}
-                        >
-                          <button
-                            type="button"
-                            role="menuitem"
-                            className="cc-context-item"
-                            onClick={() => {
-                              setBoardMenuId(null)
-                              setBoardMenuOpen(false)
-                              setRenameBoardId(board.id)
-                            }}
-                          >
-                            <IconPencil size={13} />
-                            重命名
-                          </button>
-                          <button
-                            type="button"
-                            role="menuitem"
-                            className="cc-context-item"
-                            onClick={() => {
-                              setBoardMenuOpen(false)
-                              togglePin(board)
-                            }}
-                          >
-                            <IconPin size={13} />
-                            {board.pinned ? '取消置顶' : '置顶画板'}
-                          </button>
-                          <button
-                            type="button"
-                            role="menuitem"
-                            className="cc-context-item"
-                            onClick={() => {
-                              setBoardMenuOpen(false)
-                              toggleArchive(board)
-                            }}
-                          >
-                            <IconEyeOff size={13} />
-                            {board.archived ? '取消归档' : '归档画板'}
-                          </button>
-                          <div className="cc-context-sep" />
-                          <button
-                            type="button"
-                            role="menuitem"
-                            className="cc-context-item cc-context-danger"
-                            onClick={() => {
-                              setBoardMenuOpen(false)
-                              askDeleteBoard(board)
-                            }}
-                          >
-                            <IconTrash size={13} />
-                            删除画板
-                          </button>
-                        </div>
-                      ) : null}
-                    </div>
-                  )
-                })}
-                <div className="cc-board-menu-foot">
-                  <button
-                    type="button"
-                    className="cc-board-menu-new"
-                    onClick={() => {
-                      setBoardMenuOpen(false)
-                      openCreate()
-                    }}
-                  >
-                    <IconPlus size={13} />
-                    新建画板
-                  </button>
-                </div>
-              </div>
-            ) : null}
-          </div>
-
-          {snap ? (
-            <span
-              className="cc-top-progress"
-              title={`完成 ${progress.done}/${progress.total} · 待开始 ${progress.counts.pending} · 可执行 ${progress.counts.ready} · 进行中 ${progress.counts.running} · 待审批 ${progress.counts.waiting_review} · 阻塞 ${progress.counts.blocked} · 失败 ${progress.counts.failed}`}
-              aria-label={`画板进度：完成 ${progress.done} / ${progress.total}`}
-            >
-              <span className="cc-top-progress-track" aria-hidden="true">
-                <span className="cc-top-progress-bar" style={{ width: `${progress.percent}%` }} />
-              </span>
-              <span className="cc-top-progress-text">
-                {progress.done}/{progress.total}
-              </span>
-            </span>
-          ) : null}
-
-          {phases.length > 0 ? (
-            <nav className="cc-phase-strip" aria-label="阶段快速跳转">
-              {phases.map((phase) => (
-                <button
-                  key={phase.id}
-                  type="button"
-                  className={cn(
-                    'cc-phase-chip',
-                    `cc-lane-${phase.lane}`,
-                    activePhaseId === phase.id && 'cc-phase-chip-active',
-                  )}
-                  onClick={() => {
-                    setActivePhaseId(phase.id)
-                    phaseFocusRef.current?.(phase.id)
-                  }}
-                  title={`${phase.label} · ${phase.count} 个节点，${phase.done} 个已完成（点击聚焦阶段）`}
-                >
-                  <span className="cc-phase-dot" aria-hidden="true" />
-                  <span className="cc-phase-label">{phase.label}</span>
-                  <span className="cc-phase-count">
-                    {phase.done}/{phase.count}
-                  </span>
-                </button>
-              ))}
-            </nav>
-          ) : null}
-
-          <div className="cc-top-filters" role="group" aria-label="状态与告警筛选">
-            {STATUS_FILTERS.map((filter) => {
-              const active = statusFilter === filter.id
-              return (
-                <button
-                  key={filter.id}
-                  type="button"
-                  className={cn('cc-top-filter', `cc-filter-tone-${filter.id}`, active && 'cc-top-filter-active')}
-                  aria-pressed={active}
-                  disabled={!snap}
-                  title={filter.title}
-                  onClick={() => setStatusFilter(filter.id)}
-                >
-                  {filter.label}
-                </button>
-              )
-            })}
-          </div>
-          <button
-            type="button"
-            className={cn(
-              'cc-filter-btn',
-              statusFilter !== 'all' && 'cc-filter-btn-active',
-              filterMenuOpen && 'cc-filter-btn-open',
-            )}
-            disabled={!snap}
-            aria-haspopup="dialog"
-            aria-expanded={filterMenuOpen}
-            aria-label={`筛选：${activeFilterMeta.label}`}
-            title="按状态与告警筛选"
-            onClick={() => {
-              setFilterMenuOpen((open) => !open)
-              setSearchOpen(false)
-              setActivityOpen(false)
-            }}
-          >
-            <IconFilter size={14} />
-            <span className="cc-filter-btn-label">{statusFilter === 'all' ? '筛选' : activeFilterMeta.label}</span>
-            {filterMatch.active ? (
-              <span className="cc-filter-badge" aria-label={`${filterMatch.nodeIds.size} 个匹配节点`}>
-                {filterMatch.nodeIds.size}
-              </span>
-            ) : null}
-          </button>
-        </div>
-
-        {filterMenuOpen ? (
-          <div
-            className="cc-filter-pop"
-            role="dialog"
-            aria-label="状态与告警筛选"
-            onMouseDown={(event) => event.stopPropagation()}
-          >
-            <div className="cc-filter-pop-head">
-              <span>状态与告警筛选</span>
-              <span className="cc-filter-pop-total">{snap?.nodes.length ?? 0} 节点</span>
-            </div>
-            {STATUS_FILTERS.map((filter) => {
-              const active = statusFilter === filter.id
-              return (
-                <button
-                  key={filter.id}
-                  type="button"
-                  role="menuitemradio"
-                  aria-checked={active}
-                  className={cn('cc-filter-option', active && 'cc-filter-option-active')}
-                  title={filter.title}
-                  onClick={() => {
-                    setStatusFilter(filter.id)
-                    setFilterMenuOpen(false)
-                  }}
-                >
-                  <span className="cc-filter-option-label">{filter.label}</span>
-                  <span className="cc-filter-option-count">{filterCountMap[filter.id]}</span>
-                </button>
-              )
-            })}
-          </div>
-        ) : null}
-
-        <div className="cc-topbar-right">
-          <span
-            className={cn('cc-connection', `cc-conn-${state.connection}`)}
-            title={connectionTitle}
-            role="status"
-            aria-label={`实时连接：${connectionLabel}`}
-          >
-            <span className="cc-connection-dot" aria-hidden="true" />
-            {state.syncing ? <Spinner size={11} /> : null}
-            {state.syncError ? <IconAlert size={12} className="cc-sync-error" /> : null}
-            <span className="cc-conn-label">{connectionLabel}</span>
-          </span>
-
-          <div className="cc-lens" role="tablist" aria-label="画板视角">
-            {LENS_OPTIONS.map((option) => (
-              <button
-                key={option.id}
-                type="button"
-                role="tab"
-                aria-selected={state.lens === option.id}
-                className={cn('cc-lens-btn', state.lens === option.id && 'cc-lens-btn-active')}
-                title={option.title}
-                onClick={() => store.setLens(option.id)}
-              >
-                {option.icon}
-                <span>{option.label}</span>
-              </button>
-            ))}
-          </div>
-
-          <div className="cc-view-toggle" role="tablist" aria-label="画布与清单视图切换">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={viewMode === 'canvas'}
-              className={cn('cc-view-toggle-btn', viewMode === 'canvas' && 'cc-view-toggle-btn-active')}
-              title="画布视图"
-              onClick={() => switchView('canvas')}
-            >
-              <IconCanvas size={14} />
-              <span>画布</span>
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={viewMode === 'list'}
-              className={cn('cc-view-toggle-btn', viewMode === 'list' && 'cc-view-toggle-btn-active')}
-              title="清单 / 概览视图（共享当前筛选与搜索）"
-              onClick={() => switchView('list')}
-            >
-              <IconList size={14} />
-              <span>清单</span>
-            </button>
-          </div>
-          <button
-            type="button"
-            className={cn('cc-top-btn cc-top-icon', 'cc-search-btn', searchOpen && 'cc-top-btn-on')}
-            disabled={!snap}
-            aria-label="快速定位节点或便签"
-            aria-haspopup="dialog"
-            aria-expanded={searchOpen}
-            title="快速定位（Ctrl/⌘ K 或 /）"
-            onClick={() => {
-              if (searchOpen) setSearchOpen(false)
-              else openSearch()
-            }}
-          >
-            <IconSearch size={15} />
-          </button>
-          <button
-            type="button"
-            className={cn('cc-top-btn', 'cc-activity-btn', activityOpen && 'cc-top-btn-on')}
-            disabled={!snap}
-            aria-label="查看协作动态"
-            aria-haspopup="dialog"
-            aria-expanded={activityOpen}
-            title="最近的变更与批注（点击定位节点）"
-            onClick={() => {
-              setBoardMenuOpen(false)
-              setTopMenuOpen(false)
-              setSearchOpen(false)
-              setFilterMenuOpen(false)
-              setActivityOpen((open) => !open)
-            }}
-          >
-            <IconActivity size={15} />
-            <span className="cc-top-label">动态</span>
-          </button>
-
-          <span className="cc-top-sep" />
-          <button
-            type="button"
-            className="cc-top-btn cc-top-icon"
-            disabled={!snap}
-            onClick={() => void store.undoRedo('undo')}
-            title="撤销（Ctrl+Z）"
-            aria-label="撤销"
-          >
-            <IconUndo size={15} />
-          </button>
-          <button
-            type="button"
-            className="cc-top-btn cc-top-icon"
-            disabled={!snap}
-            onClick={() => void store.undoRedo('redo')}
-            title="重做（Ctrl+Shift+Z / Ctrl+Y）"
-            aria-label="重做"
-          >
-            <IconRedo size={15} />
-          </button>
-          <button
-            type="button"
-            className={cn('cc-top-btn cc-top-pending', pendingTotal > 0 && 'cc-top-btn-on')}
-            onClick={() => panelApi.openProposals(defaultProposalsTab)}
-            title="待审提议 / 预览 / 告警"
-          >
-            <IconProposals size={15} />
-            <span className="cc-top-label">待办</span>
-            {pendingTotal > 0 ? <span className="cc-top-badge">{pendingTotal}</span> : null}
-          </button>
-          <span className="cc-top-more">
-            <button
-              type="button"
-              className="cc-top-btn cc-top-icon"
-              aria-label="更多画布操作"
-              aria-haspopup="menu"
-              aria-expanded={topMenuOpen}
-              title="更多画布操作"
-              onClick={() => {
-                setBoardMenuOpen(false)
-                setTopMenuOpen((open) => !open)
-              }}
-            >
-              <IconMore size={16} />
-            </button>
-            {topMenuOpen ? (
-              <div
-                className="cc-topbar-menu"
-                role="menu"
-                onMouseDown={(event) => event.stopPropagation()}
-              >
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="cc-context-item"
-                  onClick={() => {
-                    setTopMenuOpen(false)
-                    store.setShowThumbs(!state.showThumbs)
-                  }}
-                >
-                  {state.showThumbs ? <IconEye size={15} /> : <IconEyeOff size={15} />}
-                  {state.showThumbs ? '隐藏卡片缩略图' : '显示卡片缩略图'}
-                </button>
-                {snap ? (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="cc-context-item"
-                    onClick={() => {
-                      setTopMenuOpen(false)
-                      togglePaused()
-                    }}
-                  >
-                    {snap.paused ? <IconPlay size={15} /> : <IconPause size={15} />}
-                    {snap.paused ? '恢复自动流转' : '暂停自动流转'}
-                  </button>
-                ) : null}
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="cc-context-item"
-                  onClick={() => {
-                    setTopMenuOpen(false)
-                    retryAll()
-                  }}
-                >
-                  <IconRefresh size={15} />
-                  刷新画板与工作区
-                </button>
-                {snap ? (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="cc-context-item"
-                    onClick={() => {
-                      setTopMenuOpen(false)
-                      setBoardMenuOpen(false)
-                      setSearchOpen(false)
-                      setActivityOpen(false)
-                      setFilterMenuOpen(false)
-                      setSettingsOpen(true)
-                    }}
-                  >
-                    <IconSettings size={15} />
-                    协作设置 · 权限与自动化
-                  </button>
-                ) : null}
-                <div className="cc-context-sep" />
-                <div className="cc-topbar-status">
-                  <span className={cn('cc-connection-dot', `cc-conn-${state.connection}`)} aria-hidden="true" />
-                  实时连接：{connectionLabel}
-                </div>
-              </div>
-            ) : null}
-          </span>
-        </div>
-      </header>
+      <CanvasTopbar
+        boards={boards}
+        activeBoardId={activeBoardId}
+        activeBoard={activeBoard}
+        snap={snap}
+        progress={progress}
+        attention={attention}
+        phases={phases}
+        sessions={state.sessions}
+        viewMode={viewMode}
+        lens={state.lens}
+        showThumbs={state.showThumbs}
+        connection={state.connection}
+        syncing={state.syncing}
+        syncError={state.syncError ? state.syncError.message || '同步失败' : null}
+        statusFilter={statusFilter}
+        filterCounts={filterCountMap}
+        defaultProposalsTab={defaultProposalsTab}
+        searchOpen={searchOpen}
+        activityOpen={activityOpen}
+        proposalsOpen={Boolean(proposalsOpen)}
+        onSwitchView={switchView}
+        onSetLens={(nextLens) => store.setLens(nextLens)}
+        onToggleThumbs={() => store.setShowThumbs(!state.showThumbs)}
+        onTogglePaused={togglePaused}
+        onRefresh={retryAll}
+        onOpenSettings={() => setSettingsOpen(true)}
+        onUndo={() => void store.undoRedo('undo')}
+        onRedo={() => void store.undoRedo('redo')}
+        onOpenSearch={openSearch}
+        onToggleActivity={toggleActivity}
+        onSetStatusFilter={setStatusFilter}
+        onFocusPhase={(groupId) => phaseFocusRef.current?.(groupId)}
+        onSelectBoard={(targetBoardId) => void store.selectBoard(targetBoardId)}
+        onCreateBoard={openCreate}
+        onRenameBoard={(board) => setRenameBoardId(board.id)}
+        onTogglePin={togglePin}
+        onToggleArchive={toggleArchive}
+        onDeleteBoard={askDeleteBoard}
+        onOpenProposals={(tab) => panelApi.openProposals(tab)}
+        onOpenPreview={(previewId) => panelApi.openPreviewReview(previewId)}
+        onLocateNode={locateNodeFromTopbar}
+      />
 
       {searchOpen ? (
         <div className="cc-search-pop" role="dialog" aria-label="快速定位面板" onMouseDown={(event) => event.stopPropagation()}>

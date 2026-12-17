@@ -119,6 +119,8 @@ export interface GroupNodeData extends Record<string, unknown> {
   doneCount: number
   /** Deterministic 0-based lane order (groups sorted by x, then id). */
   laneIndex: number
+  /** 0-based stage order in `layout.groups` (drives the subtle `01` ordinal). */
+  order: number
   lens: Lens
   actions: FlowActions
 }
@@ -292,7 +294,7 @@ export function buildFlowElements(snapshot: BoardSnapshot, options: BuildFlowOpt
   const nodes: Node[] = []
 
   // 1. Groups first: React Flow requires parents before children.
-  for (const group of groups) {
+  for (const [order, group] of groups.entries()) {
     const width = Number.isFinite(group.width) && group.width > 0 ? group.width : GROUP_DEFAULT_WIDTH
     const height = Number.isFinite(group.height) && group.height > 0 ? group.height : GROUP_DEFAULT_HEIGHT
     const data: GroupNodeData = {
@@ -307,6 +309,7 @@ export function buildFlowElements(snapshot: BoardSnapshot, options: BuildFlowOpt
       memberCount: memberCount.get(group.id) ?? 0,
       doneCount: doneCount.get(group.id) ?? 0,
       laneIndex: laneIndexById.get(group.id) ?? 0,
+      order,
       lens,
       actions,
     }
@@ -672,6 +675,11 @@ export function buildGhostElements(snapshot: BoardSnapshot, preview: Preview | n
     // A ghost edge to an unmodified real node is noise unless it is new/changed.
     const source = ghostNodeRfIds.get(e.from) ?? cardRfId(e.from)
     const target = ghostNodeRfIds.get(e.to) ?? cardRfId(e.to)
+    // Ghost cards expose target `in` / source `out` handles, while real
+    // CardNodes expose the four side ports (top/right/bottom/left). An edge
+    // endpoint must use the handle id of whichever node it actually attaches to.
+    const sourceHandle = ghostNodeRfIds.has(e.from) ? 'out' : 'right'
+    const targetHandle = ghostNodeRfIds.has(e.to) ? 'in' : 'left'
     const edgeType = e.edge_type === 'conditional' || e.edge_type === 'loop_back' ? e.edge_type : 'normal'
     const data: EdgeNodeData = {
       kind: 'edge',
@@ -689,8 +697,8 @@ export function buildGhostElements(snapshot: BoardSnapshot, preview: Preview | n
       type: 'canvas',
       source,
       target,
-      sourceHandle: 'out',
-      targetHandle: 'in',
+      sourceHandle,
+      targetHandle,
       data,
       selectable: false,
       focusable: false,

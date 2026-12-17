@@ -1,0 +1,64 @@
+/* Dependency-chain focus hint: minimal floating pill at the top center of the
+   canvas. Sits below popovers/modals/dock/selection bar, never shifts layout. */
+.cc-focus-hint {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 18;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 2px;
+  max-width: calc(100% - 16px);
+  padding: 5px 10px 5px 12px;
+  border: 1px solid color-mix(in srgb, var(--cc-brand) 30%, var(--cc-border));
+  border-radius: var(--cc-r-pill);
+  background: var(--cc-glass-strong);
+  backdrop-filter: blur(16px) saturate(1.15);
+  box-shadow: var(--cc-shadow-md);
+  color: var(--cc-text);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.35;
+  white-space: nowrap;
+  pointer-events: auto;
+  animation: cc-pop 0.14s ease-out;
+}
+.cc-focus-hint-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cc-focus-hint-exit {
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  border: 1px solid transparent;
+  border-radius: var(--cc-r-pill);
+  background: transparent;
+  color: var(--cc-brand);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 650;
+  line-height: 1.35;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+.cc-focus-hint-exit:hover {
+  background: var(--cc-brand-soft);
+  border-color: var(--cc-brand-line);
+}
+.cc-focus-hint-exit:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--cc-brand) 62%, transparent);
+  outline-offset: 1px;
+}
+
+@container cc-canvas (max-width: 420px) {
+  .cc-focus-hint {
+    top: 8px;
+    padding: 4px 8px 4px 10px;
+    font-size: 11px;
+    gap: 1px;
+  }
+  .cc-focus-hint-exit { padding: 1px 4px; font-size: 10.5px; }
+}
