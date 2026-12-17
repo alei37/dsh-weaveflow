@@ -1,0 +1,34 @@
+/* Canvas proposal preview: affected-element highlights + preview banner.
+   The banner itself reuses `.cc-banner.cc-banner-ghost`; ghost additions keep
+   using the existing purple dashed ghost styles. */
+.cc-banner-proposal-preview {
+  border-color: var(--cc-ghost-line);
+}
+.cc-banner-proposal-preview .cc-btn {
+  flex: 0 0 auto;
+}
+.react-flow__node.cc-node-proposal-affected .cc-card {
+  border-color: color-mix(in srgb, var(--cc-ghost) 56%, var(--cc-card-border));
+  box-shadow:
+    0 0 0 2px color-mix(in srgb, var(--cc-ghost) 24%, transparent),
+    var(--cc-card-shadow);
+}
+.react-flow__node.cc-group-proposal-affected > div {
+  outline: 2px dashed color-mix(in srgb, var(--cc-ghost) 55%, transparent);
+  outline-offset: -2px;
+  border-radius: var(--cc-r-lg);
+}
+.cc-root .react-flow__edge.cc-edge-proposal-affected .cc-edge-path {
+  stroke: var(--cc-ghost);
+  stroke-width: 2.25;
+  opacity: 1;
+}
+.cc-root .react-flow__edge.cc-edge-proposal-affected .cc-edge-label-wrap {
+  opacity: 1;
+}
+.cc-flow-wrap.cc-flow-ghost-wrap .react-flow__node.cc-node-proposal-affected .cc-card {
+  box-shadow:
+    0 0 0 2px color-mix(in srgb, var(--cc-ghost) 30%, transparent),
+    0 10px 24px -14px color-mix(in srgb, var(--cc-ghost) 55%, transparent),
+    var(--cc-card-shadow);
+}

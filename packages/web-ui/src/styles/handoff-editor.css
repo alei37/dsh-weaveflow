@@ -1,0 +1,132 @@
+/* Editable "协作交接" card at the top of the node drawer (Stage 2).
+   Extends the Stage 1 `.cc-drawer-handoff` block; colors come from tokens. */
+.cc-handoff-editor {
+  gap: 7px;
+  margin-bottom: 10px;
+}
+.cc-handoff-editor .cc-drawer-handoff-title {
+  gap: 6px;
+}
+.cc-handoff-hint {
+  margin-left: auto;
+  max-width: 58%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--cc-text-3);
+  font-size: 10px;
+  font-weight: 500;
+}
+.cc-handoff-dirty {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  height: 16px;
+  padding: 0 6px;
+  border-radius: var(--cc-r-pill);
+  background: var(--cc-warn-soft);
+  color: var(--cc-warn);
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 1;
+}
+.cc-handoff-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  gap: 6px;
+  min-width: 0;
+}
+.cc-handoff-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.cc-handoff-label {
+  color: var(--cc-text-2);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.4;
+}
+.cc-handoff-input {
+  height: 28px;
+  min-width: 0;
+  padding: 0 7px;
+  font-size: 11.5px;
+}
+.cc-handoff-editor .cc-drawer-handoff-row {
+  gap: 3px;
+  padding: 5px 7px 6px;
+}
+.cc-handoff-textarea {
+  display: block;
+  width: 100%;
+  min-height: 34px;
+  padding: 5px 7px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--cc-surface) 82%, transparent);
+  color: var(--cc-text);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.45;
+  resize: vertical;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease, background 0.14s ease;
+}
+.cc-handoff-textarea::placeholder {
+  color: var(--cc-text-3);
+}
+.cc-handoff-textarea:hover:not(:disabled) {
+  border-color: var(--cc-hairline);
+}
+.cc-handoff-textarea:focus {
+  outline: none;
+  border-color: var(--cc-info-line);
+  background: var(--cc-surface);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--cc-info) 14%, transparent);
+}
+.cc-handoff-textarea:disabled {
+  opacity: 0.62;
+  cursor: not-allowed;
+}
+.cc-handoff-note {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--cc-warn);
+  font-size: 10px;
+  line-height: 1.4;
+}
+.cc-handoff-note svg {
+  flex: 0 0 auto;
+}
+.cc-handoff-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 5px;
+  padding: 5px 7px;
+  border: 1px solid var(--cc-danger-line);
+  border-radius: 7px;
+  background: var(--cc-danger-soft);
+  color: var(--cc-danger);
+  font-size: 11px;
+  line-height: 1.4;
+}
+.cc-handoff-error svg {
+  flex: 0 0 auto;
+  margin-top: 1px;
+}
+.cc-handoff-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.cc-handoff-actions .cc-btn[disabled] {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.cc-handoff-dirty-hint {
+  color: var(--cc-text-3);
+  font-size: 10px;
+}

@@ -30,7 +30,6 @@ import {
   type Viewport,
 } from '@xyflow/react'
 import {
-  statusLabel,
   type BoardSnapshot,
   type CanvasOp,
   type GroupLayout,
@@ -112,6 +111,8 @@ import { cn, isEditableTarget } from './util'
 import type { FilterMatch } from './collab'
 import type { CanvasPanelApi } from './types'
 import type { CanvasStore, CanvasStoreState } from './store'
+import { decorateProposalElements, proposalPreviewHasGhosts, type ProposalPreview } from './proposal-preview'
+import { canQuickSetStatus, quickStatusPatch, quickStatusToast } from './status-actions'
 
 export interface CanvasBoardProps {
   store: CanvasStore
@@ -119,6 +120,8 @@ export interface CanvasBoardProps {
   sessionId: string
   panel: CanvasPanelApi
   ghostPreview: Preview | null
+  /** Synthetic preview of a pending proposal's ops (adds ghosts + highlights). */
+  proposalPreview?: ProposalPreview | null
   /** True while a drawer/sheet overlays the canvas (hides the floating selection dock). */
   overlayOpen?: boolean
   /** Lets the topbar phase chips drive the canvas viewport. */
@@ -403,7 +406,7 @@ function FloatingDock({
 
 /* ------------------------------- FlowInner ------------------------------- */
 
-function FlowInner({ store, state, panel, ghostPreview, snapshot, overlayOpen, phaseFocusRef, focusNodeRef, filterMatch }: FlowInnerProps) {
+function FlowInner({ store, state, panel, ghostPreview, proposalPreview, snapshot, overlayOpen, phaseFocusRef, focusNodeRef, filterMatch }: FlowInnerProps) {
   const rf = useReactFlow()
   const theme = useThemeMode()
   const palette = CANVAS_THEME[theme]
@@ -547,9 +550,9 @@ function FlowInner({ store, state, panel, ghostPreview, snapshot, overlayOpen, p
       },
       quickSetStatus: (nodeId, status) => {
         const node = snapRef.current.nodes.find((item) => item.id === nodeId)
-        if (!node || node.frozen) return
-        void store.patch([{ op: 'update_node', node_id: nodeId, patch: { status } }], {
-          successToast: `状态已切换为「${statusLabel(status)}」`,
+        if (!canQuickSetStatus(node)) return
+        void store.patch(quickStatusPatch(nodeId, status), {
+          successToast: quickStatusToast(status),
         })
       },
       quickGateDecision: (nodeId, decision) => {
@@ -681,9 +684,35 @@ function FlowInner({ store, state, panel, ghostPreview, snapshot, overlayOpen, p
       }),
     [syncSnap, state.showThumbs, state.lens, actions, runningSessionIds, pulseIds, filterMatch, dependency],
   )
-  const ghost = useMemo(() => buildGhostElements(syncSnap, ghostPreview), [syncSnap, ghostPreview])
-  const builtNodes = useMemo(() => (ghost.nodes.length > 0 ? [...built.nodes, ...ghost.nodes] : built.nodes), [built, ghost])
-  const builtEdges = useMemo(() => (ghost.edges.length > 0 ? [...built.edges, ...ghost.edges] : built.edges), [built, ghost])
+  const proposalGhostSource = useMemo(
+    () => (proposalPreview && proposalPreviewHasGhosts(proposalPreview) ? proposalPreview.preview : null),
+    [proposalPreview],
+  )
+  const ghost = useMemo(() => {
+    const fromPreview = buildGhostElements(syncSnap, ghostPreview)
+    const fromProposal = buildGhostElements(syncSnap, proposalGhostSource)
+    if (fromProposal.nodes.length === 0 && fromProposal.edges.length === 0) return fromPreview
+    return {
+      nodes: [...fromPreview.nodes, ...fromProposal.nodes],
+      edges: [...fromPreview.edges, ...fromProposal.edges],
+      hasVisual: fromPreview.hasVisual || fromProposal.hasVisual,
+    }
+  }, [syncSnap, ghostPreview, proposalGhostSource])
+  const decorated = useMemo(
+    () =>
+      proposalPreview
+        ? decorateProposalElements(built.nodes, built.edges, proposalPreview)
+        : { nodes: built.nodes, edges: built.edges },
+    [built, proposalPreview],
+  )
+  const builtNodes = useMemo(
+    () => (ghost.nodes.length > 0 ? [...decorated.nodes, ...ghost.nodes] : decorated.nodes),
+    [decorated, ghost],
+  )
+  const builtEdges = useMemo(
+    () => (ghost.edges.length > 0 ? [...decorated.edges, ...ghost.edges] : decorated.edges),
+    [decorated, ghost],
+  )
 
   const [nodes, setNodes] = useState<Node[]>(() => markConnectSource(builtNodes, null))
   const [edges, setEdges] = useState<Edge[]>(() => builtEdges)
@@ -2013,7 +2042,7 @@ function FlowInner({ store, state, panel, ghostPreview, snapshot, overlayOpen, p
       ref={wrapRef}
       className={cn(
         'cc-flow-wrap',
-        ghostPreview && 'cc-flow-ghost-wrap',
+        (ghostPreview || proposalPreview) && 'cc-flow-ghost-wrap',
         lodFar && 'cc-flow-lod-far',
         dependency && 'cc-flow-focus-mode',
         connectFrom && 'cc-connect-mode',
@@ -2193,7 +2222,7 @@ function FlowInner({ store, state, panel, ghostPreview, snapshot, overlayOpen, p
         </div>
       ) : null}
 
-      {built.nodes.length === 0 && built.edges.length === 0 && !ghostPreview ? (
+      {built.nodes.length === 0 && built.edges.length === 0 && !ghostPreview && !proposalPreview ? (
         <div className="cc-canvas-empty">
           <div className="cc-canvas-empty-card">
             <div className="cc-canvas-empty-icon">

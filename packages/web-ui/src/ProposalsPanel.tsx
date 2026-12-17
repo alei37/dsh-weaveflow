@@ -30,6 +30,7 @@ import { shortId } from './ids'
 import { cn, formatDateTime, formatRelativeTime } from './util'
 import type { CanvasStore } from './store'
 import type { ProposalsTab } from './types'
+import { ProposalDiffView } from './ProposalDiffView'
 
 type ConfirmFn = (request: ConfirmRequest) => void
 
@@ -71,6 +72,10 @@ export interface ProposalsPanelProps {
   onOpenPreview: (previewId: string) => void
   onOpenNode: (nodeId: string) => void
   onConfirm: ConfirmFn
+  /** Preview a pending proposal's ops on the canvas (optional). */
+  onPreviewProposal?: (proposal: ProposalSummary) => void
+  /** Id of the proposal currently shown as canvas preview, if any. */
+  previewingProposalId?: string | null
 }
 
 function sessionTitle(sessions: SessionInfo[], sessionId: string): string {
@@ -221,6 +226,12 @@ export function ProposalsPanel(props: ProposalsPanelProps) {
                 {proposal.requested_scope ? <span className="cc-meta-chip">申请范围：{proposal.requested_scope}</span> : null}
                 <span className="cc-meta-chip cc-mono">{shortId(proposal.id)}</span>
               </div>
+              <ProposalDiffView
+                proposal={proposal}
+                snapshot={snapshot}
+                onPreviewProposal={props.onPreviewProposal}
+                previewing={props.previewingProposalId === proposal.id}
+              />
               {pending ? (
                 <div className="cc-proposal-actions">
                   <button type="button" className="cc-btn cc-btn-primary cc-btn-sm" disabled={busy} onClick={() => askProposal(proposal, 'once')} title="只应用本次提议包含的操作">

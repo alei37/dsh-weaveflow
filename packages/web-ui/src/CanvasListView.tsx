@@ -1,6 +1,6 @@
 /** Lightweight list / overview view sharing board filter and search state. */
 import React from 'react'
-import { kindLabel, statusLabel, type BoardSnapshot } from '@dsh-weaveflow/core/protocol'
+import { kindLabel, statusLabel, type BoardSnapshot, type NodeStatus } from '@dsh-weaveflow/core/protocol'
 import {
   IconCheck,
   IconJump,
@@ -8,6 +8,8 @@ import {
   IconX,
   KindGlyph,
 } from './icons'
+import { NodeStatusMenu } from './NodeStatusMenu'
+import { ListAssignButton } from './ListAssignButton'
 import {
   listViewSections,
   ownerMicroBadge,
@@ -25,6 +27,10 @@ export interface CanvasListViewProps {
   onLocateNode: (nodeId: string) => void
   onGateDecision: (nodeId: string, decision: 'approve' | 'reject') => void
   onClearQuery: () => void
+  /** Quick status switch from a list row (same behavior as the card popover). */
+  onQuickStatus?: (nodeId: string, status: NodeStatus) => void
+  /** Open the assign popover for a list row ("让 AI 处理"). */
+  onAssignNode?: (nodeId: string) => void
 }
 
 function ListRow({
@@ -32,11 +38,15 @@ function ListRow({
   onOpen,
   onLocate,
   onGateDecision,
+  onQuickStatus,
+  onAssignNode,
 }: {
   item: ListItem
   onOpen: () => void
   onLocate: () => void
   onGateDecision: (decision: 'approve' | 'reject') => void
+  onQuickStatus: (status: NodeStatus) => void
+  onAssignNode: () => void
 }) {
   const owner = ownerMicroBadge({ owner_session: item.owner_session, owner_role: item.owner_role })
   const onKeyDown = (event: React.KeyboardEvent<HTMLElement>) => {
@@ -69,10 +79,19 @@ function ListRow({
         <span className="cc-list-item-title" title={item.title}>
           {item.title}
         </span>
-        <span className={cn('cc-list-status', `cc-list-status-${item.status}`)}>
-          <span className="cc-status-dot" aria-hidden="true" />
-          {statusLabel(item.status)}
-        </span>
+        <NodeStatusMenu
+          nodeId={item.id}
+          status={item.status}
+          frozen={item.frozen}
+          kind={item.kind}
+          compact
+          onQuickStatus={(nodeId, status) => {
+            if (nodeId === item.id) onQuickStatus(status)
+          }}
+          onGateDecision={(nodeId, decision) => {
+            if (nodeId === item.id) onGateDecision(decision)
+          }}
+        />
       </div>
       <div className="cc-list-item-meta">
         {owner ? (
@@ -148,29 +167,32 @@ function ListRow({
           </div>
         ) : null}
         <span className="cc-list-item-actions-spacer" />
-        <button
-          type="button"
-          className="cc-list-action"
-          title="切换到画布并居中定位该节点"
-          onClick={(event) => {
-            event.stopPropagation()
-            onLocate()
-          }}
-        >
-          <IconJump size={12} />
-          定位画布
-        </button>
-        <button
-          type="button"
-          className="cc-list-action"
-          title="打开节点详情抽屉"
-          onClick={(event) => {
-            event.stopPropagation()
-            onOpen()
-          }}
-        >
-          详情
-        </button>
+        <div className="cc-list-row-actions">
+          <ListAssignButton nodeId={item.id} title={item.title} onAssign={() => onAssignNode()} />
+          <button
+            type="button"
+            className="cc-list-action"
+            title="切换到画布并居中定位该节点"
+            onClick={(event) => {
+              event.stopPropagation()
+              onLocate()
+            }}
+          >
+            <IconJump size={12} />
+            定位画布
+          </button>
+          <button
+            type="button"
+            className="cc-list-action"
+            title="打开节点详情抽屉"
+            onClick={(event) => {
+              event.stopPropagation()
+              onOpen()
+            }}
+          >
+            详情
+          </button>
+        </div>
       </div>
     </article>
   )
@@ -181,11 +203,15 @@ function ListSectionBlock({
   onOpenNode,
   onLocateNode,
   onGateDecision,
+  onQuickStatus,
+  onAssignNode,
 }: {
   section: ListSection
   onOpenNode: (nodeId: string) => void
   onLocateNode: (nodeId: string) => void
   onGateDecision: (nodeId: string, decision: 'approve' | 'reject') => void
+  onQuickStatus: (nodeId: string, status: NodeStatus) => void
+  onAssignNode: (nodeId: string) => void
 }) {
   return (
     <section
@@ -212,6 +238,8 @@ function ListSectionBlock({
             onOpen={() => onOpenNode(item.id)}
             onLocate={() => onLocateNode(item.id)}
             onGateDecision={(decision) => onGateDecision(item.id, decision)}
+            onQuickStatus={(status) => onQuickStatus(item.id, status)}
+            onAssignNode={() => onAssignNode(item.id)}
           />
         ))}
       </div>
@@ -227,6 +255,8 @@ export function CanvasListView({
   onLocateNode,
   onGateDecision,
   onClearQuery,
+  onQuickStatus,
+  onAssignNode,
 }: CanvasListViewProps) {
   const sections = React.useMemo(
     () => listViewSections(snapshot, { filter: filterMatch, query: query.trim() ? query : null }),
@@ -278,6 +308,8 @@ export function CanvasListView({
               onOpenNode={onOpenNode}
               onLocateNode={onLocateNode}
               onGateDecision={onGateDecision}
+              onQuickStatus={(nodeId, status) => onQuickStatus?.(nodeId, status)}
+              onAssignNode={(nodeId) => onAssignNode?.(nodeId)}
             />
           ))
         )}

@@ -9,8 +9,10 @@ import {
   type BoardListing,
   type BoardSnapshot,
   type CanvasOp,
+  type NodeStatus,
   type NodeSummary,
   type OutputArtifact,
+  type ProposalSummary,
   type ReferenceSpec,
 } from '@dsh-weaveflow/core/protocol'
 import { NodeDrawer } from './NodeDrawer'
@@ -93,6 +95,8 @@ import {
 import { pushToast, type ToastKind } from './toast'
 import { basename, cn, copyText, isEditableTarget } from './util'
 import { shortId } from './ids'
+import { buildProposalPreview, proposalPreviewBanner } from './proposal-preview'
+import { canQuickSetStatus, quickStatusPatch, quickStatusToast } from './status-actions'
 import type { CanvasPanelApi, ProposalsTab } from './types'
 import type { CanvasStore } from './store'
 
@@ -167,6 +171,7 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
   } | null>(null)
   const [proposalsOpen, setProposalsOpen] = useState<{ tab: ProposalsTab } | null>(null)
   const [ghostPreviewId, setGhostPreviewId] = useState<string | null>(null)
+  const [proposalPreviewId, setProposalPreviewId] = useState<string | null>(null)
   const [previewSheet, setPreviewSheet] = useState<{ previewId: string } | null>(null)
   const [confirmRequest, setConfirmRequest] = useState<ConfirmRequest | null>(null)
   const [createOpen, setCreateOpen] = useState(false)
@@ -225,6 +230,7 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
     setProposalsOpen(null)
     setPreviewSheet(null)
     setGhostPreviewId(null)
+    setProposalPreviewId(null)
     setAssignState(null)
     setBoardMenuId(null)
     setBoardMenuOpen(false)
@@ -252,6 +258,29 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
     if (!snap || !ghostPreviewId) return null
     return (snap.previews ?? []).find((item) => item.id === ghostPreviewId && item.status === 'pending') ?? null
   }, [snap, ghostPreviewId])
+
+  const previewProposal = useMemo(() => {
+    if (!snap || !proposalPreviewId) return null
+    return (
+      (snap.proposals ?? []).find(
+        (proposal) =>
+          proposal.id === proposalPreviewId &&
+          proposal.status === 'pending' &&
+          proposal.board_id === snap.board.id,
+      ) ?? null
+    )
+  }, [snap, proposalPreviewId])
+
+  const proposalPreview = useMemo(
+    () => (snap && previewProposal ? buildProposalPreview(snap, previewProposal) : null),
+    [snap, previewProposal],
+  )
+
+  useEffect(() => {
+    if (!proposalPreviewId) return
+    const proposal = snap ? (snap.proposals ?? []).find((item) => item.id === proposalPreviewId) : null
+    if (!proposal || proposal.status !== 'pending') setProposalPreviewId(null)
+  }, [snap, proposalPreviewId])
 
   // When the active board disappears (deleted), pick another board.
   useEffect(() => {
@@ -390,6 +419,7 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
         const snapshot = snapRef.current
         const preview = snapshot ? (snapshot.previews ?? []).find((item) => item.id === previewId) : null
         setProposalsOpen(null)
+        setProposalPreviewId(null)
         if (preview && preview.status === 'pending') setGhostPreviewId(previewId)
         setPreviewSheet({ previewId })
       },
@@ -403,6 +433,7 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
         setProposalsOpen(null)
         setPreviewSheet(null)
         setGhostPreviewId(null)
+        setProposalPreviewId(null)
         void store.selectBoard(targetBoardId)
       },
       createStepAt: (pos, kind) => {
@@ -560,6 +591,37 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
     },
     [store],
   )
+
+  const quickStatusFromList = useCallback(
+    (nodeId: string, status: NodeStatus) => {
+      const current = snapRef.current
+      if (!current) return
+      const node = current.nodes.find((item) => item.id === nodeId)
+      if (!canQuickSetStatus(node)) return
+      void store.patch(quickStatusPatch(nodeId, status), { successToast: quickStatusToast(status) })
+    },
+    [store],
+  )
+
+  const assignNodeFromList = useCallback(
+    (nodeId: string) => {
+      const current = snapRef.current
+      const node = current?.nodes.find((item) => item.id === nodeId)
+      panelApi.openAssign([{ kind: 'node', node_id: nodeId }], {
+        title: node?.title ?? nodeId,
+        targetNodeId: nodeId,
+      })
+    },
+    [panelApi],
+  )
+
+  const activateProposalPreview = useCallback((proposal: ProposalSummary) => {
+    if (proposal.status !== 'pending') return
+    setGhostPreviewId(null)
+    setPreviewSheet(null)
+    setProposalsOpen(null)
+    setProposalPreviewId(proposal.id)
+  }, [])
 
   const handleSearchKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
     if (event.key === 'ArrowDown') {
@@ -858,6 +920,20 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
             查看差异并决定
           </button>
           <button type="button" className="cc-btn cc-btn-sm" onClick={() => setGhostPreviewId(null)}>
+            退出预览
+          </button>
+        </div>,
+      )
+    }
+    if (proposalPreview) {
+      banners.push(
+        <div className="cc-banner cc-banner-ghost cc-banner-proposal-preview" key="proposal-preview" role="status">
+          <IconEye size={14} />
+          <span>{proposalPreviewBanner(proposalPreview)}</span>
+          <button type="button" className="cc-btn cc-btn-sm cc-btn-primary" onClick={() => panelApi.openProposals('proposals')}>
+            查看提议
+          </button>
+          <button type="button" className="cc-btn cc-btn-sm" onClick={() => setProposalPreviewId(null)}>
             退出预览
           </button>
         </div>,
@@ -1578,6 +1654,8 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
                 onOpenNode={(nodeId) => setDrawerNodeId(nodeId)}
                 onLocateNode={locateFromList}
                 onGateDecision={gateDecisionFromList}
+                onQuickStatus={quickStatusFromList}
+                onAssignNode={assignNodeFromList}
                 onClearQuery={() => {
                   setSearchQuery('')
                   setSearchIndex(0)
@@ -1598,6 +1676,7 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
                   sessionId={sessionId}
                   panel={panelApi}
                   ghostPreview={ghostPreview}
+                  proposalPreview={proposalPreview}
                   overlayOpen={Boolean(drawerNodeId || proposalsOpen || previewSheet)}
                   phaseFocusRef={phaseFocusRef}
                   focusNodeRef={focusNodeRef}
@@ -1641,6 +1720,8 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
                 onOpenPreview={(previewId) => panelApi.openPreviewReview(previewId)}
                 onOpenNode={(nodeId) => setDrawerNodeId(nodeId)}
                 onConfirm={(request) => panelApi.confirm(request)}
+                onPreviewProposal={activateProposalPreview}
+                previewingProposalId={proposalPreview ? proposalPreviewId : null}
               />
             </ErrorBoundary>
           ) : null}

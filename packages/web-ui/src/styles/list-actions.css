@@ -1,0 +1,64 @@
+/* List view row actions: status quick switch trigger + "让 AI 处理" (Stage 2). */
+.cc-list-status-wrap {
+  flex: 0 0 auto;
+}
+.cc-list-status-pill {
+  height: 20px;
+  padding: 0 7px;
+  font-size: 10px;
+}
+.cc-list-status-btn {
+  cursor: pointer;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.cc-list-status-btn:hover:not([aria-disabled='true']) {
+  border-color: color-mix(in srgb, var(--cc-s, var(--cc-st-pending)) 55%, transparent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--cc-s, var(--cc-st-pending)) 14%, transparent);
+}
+.cc-list-status-btn[aria-disabled='true'] {
+  cursor: not-allowed;
+  opacity: 0.78;
+}
+.cc-list-status-wrap .cc-status-pop {
+  left: auto;
+  right: 0;
+  width: 172px;
+}
+.cc-list-row-actions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+}
+.cc-list-assign-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 8px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--cc-text-2);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+}
+.cc-list-assign-btn:hover:not(:disabled) {
+  border-color: var(--cc-border);
+  background: var(--cc-hover);
+  color: var(--cc-text);
+}
+.cc-list-assign-btn:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--cc-brand) 62%, transparent);
+  outline-offset: 1px;
+}
+.cc-list-assign-btn svg {
+  flex: 0 0 auto;
+}
+.cc-list-row-actions .cc-list-action {
+  height: 26px;
+}
