@@ -277,6 +277,29 @@ export function claimUnassignedAllowed(acl: AclConfig): boolean {
   return acl.mode === 'role_based';
 }
 
+/**
+ * Capabilities an ordinary (role-less) session gets implicitly on nodes it
+ * owns, when claiming unassigned nodes is allowed. This closes the claim flow:
+ * a fresh session that claimed a node via the narrow claim fallback must be
+ * able to report progress (`runtime.report`) and update the node content /
+ * outputs (`content.write`) within `owner:self`.
+ */
+export const IMPLICIT_OWNER_CAPABILITIES: readonly Capability[] = ['content.write', 'runtime.report'];
+
+/**
+ * True when `sessionId` is an ordinary session without any role configured in
+ * `acl.yaml` and the ACL allows claiming unassigned nodes (so an owner may
+ * follow up on a node it owns). Explicit `allow_claim_unassigned: false`
+ * disables this implicit owner grant; explicit roles keep their configured
+ * grants (no implicit widening); frozen targets are still denied before this
+ * is consulted.
+ */
+export function hasImplicitOwnerGrant(sessionId: string, acl: AclConfig): boolean {
+  if (typeof sessionId !== 'string' || sessionId === '') return false;
+  if (!claimUnassignedAllowed(acl)) return false;
+  return rolesOfSession(sessionId, acl).length === 0;
+}
+
 export interface ClaimOpDecision {
   ok: boolean;
   reason?: string;
@@ -568,6 +591,20 @@ export function can(
     if (scopeMatches(grant.scope, target, sessionId, query)) {
       return { allowed: true, matched: grant, reason: `授权 ${grant.scope}` };
     }
+  }
+  // Role-less ordinary sessions that claimed / own a node may follow up within
+  // `owner:self` when the ACL allows claiming. Freeze and `admin` checks above
+  // still win; `allow_claim_unassigned: false` disables this fallback.
+  if (
+    hasImplicitOwnerGrant(sessionId, query.acl) &&
+    IMPLICIT_OWNER_CAPABILITIES.includes(capability) &&
+    scopeMatches('owner:self', target, sessionId, query)
+  ) {
+    return {
+      allowed: true,
+      matched: { capabilities: [...IMPLICIT_OWNER_CAPABILITIES], scope: 'owner:self' },
+      reason: '节点负责人隐式授权 owner:self',
+    };
   }
   return { allowed: false, code: PERMISSION_CODES.forbidden, reason: `缺少权限 ${capability}（作用域未覆盖目标）` };
 }

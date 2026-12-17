@@ -222,6 +222,12 @@ wins, explicit false denies, else mode==='role_based') and `isValidClaimOp(op, a
 ready, non-degraded, unassigned, non-frozen node/group; patch non-empty subset of `{owner_session,status,summary,next_action}`;
 owner_session === actor.session_id; status if present === 'running'); store `checkOpPermissions` checks normal permission
 first and only falls back to claim when denied; freeze loop remains first. `PermissionNodeContext.status?/degraded?` added.
+Implicit owner follow-up: `permissions.ts` also exports `IMPLICIT_OWNER_CAPABILITIES = ['content.write', 'runtime.report']`
+and `hasImplicitOwnerGrant(sessionId, acl)` (claiming allowed + no roles configured for the session in `acl.yaml`).
+In `can()`, after explicit grants fail and before the final FORBIDDEN, a session with `hasImplicitOwnerGrant` gets
+`content.write` / `runtime.report` when the target matches `owner:self` (i.e. `owner_session === session_id`); freeze and
+`admin` checks run earlier, and `allow_claim_unassigned: false` disables the fallback. Role-less ordinary sessions can
+therefore claim a ready node and then update body/outputs/status; unrelated nodes remain FORBIDDEN.
 `PatchOptions.actor` is required. `base_rev` is `options.base_rev`.
 
 ## 2. HTTP API (`packages/host/src/rpc.ts`)
@@ -339,6 +345,9 @@ Session resolution: client sends `sessionId`; host resolves `cwd` via
   (arguments accepted by canvas_propose; original error object preserved; FROZEN_BY_HUMAN / admin-only / human-only gate /
   non-permission errors are not decorated). `POST /acl` action `set_claim_unassigned` persists `allow_claim_unassigned`.
   `ProposalSummary.ops?: CanvasOp[]` now cloned into snapshots for client-side proposal diff/preview.
+  Briefing parity: `readTool(view='briefing')` also returns `running` (same shape as `ready`) and `groups`
+  (`{id,label,done,total}` in `layout.groups` order, plus `{id:'', label:'未分组', done, total}` when ungrouped nodes
+  exist) matching `BRIEFING.md`'s `阶段进度` line; both are described in the `canvas_read` tool schema/description.
   Stage 2: `AGENT_OPS` now covers 22 ops: the original 12 plus `remove_node`, `update_group`,
   `remove_group`, `add_sticky`, `update_sticky`, `remove_sticky`, `detach_artifact`,
   `pin_artifact`, `set_board_title`, `set_paused`; `add_node.node` / `update_node.patch`

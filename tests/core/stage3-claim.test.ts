@@ -278,8 +278,8 @@ describe('Stage 3 claim: store integration', () => {
     expect(body.ok, body.error?.message).toBe(true);
     expect(await fsp.readFile(path.join(root, `workflows/${id}/nodes/a.md`), 'utf8')).toContain('新的正文。');
 
-    // A session with no roles at all may still claim under the default role_based rule,
-    // but cannot perform follow-up writes.
+    // A session with no roles at all may still claim under the default role_based rule
+    // and can follow up on the node it now owns (implicit owner:self grant).
     const freeClaim = await store.patch(
       id,
       [{ op: 'update_node', node_id: 'b', patch: { owner_session: 'sess-free', status: 'running' } }],
@@ -290,11 +290,11 @@ describe('Stage 3 claim: store integration', () => {
     expect(node).toMatchObject({ owner_session: 'sess-free', status: 'running' });
     const freeFollowUp = await store.patch(
       id,
-      [{ op: 'update_node', node_id: 'b', patch: { summary: '无权限' } }],
+      [{ op: 'update_node', node_id: 'b', patch: { summary: '认领后可更新' } }],
       { actor: SESSION('sess-free') },
     );
-    expect(freeFollowUp.ok).toBe(false);
-    expect(freeFollowUp.error?.code).toBe('FORBIDDEN');
+    expect(freeFollowUp.ok, freeFollowUp.error?.message).toBe(true);
+    expect((await snapshotNode(id, 'b')).summary).toBe('认领后可更新');
     // Already claimed nodes cannot be claimed again.
     const secondClaim = await store.patch(
       id,
@@ -303,6 +303,154 @@ describe('Stage 3 claim: store integration', () => {
     );
     expect(secondClaim.ok).toBe(false);
     expect(secondClaim.error?.code).toBe('FORBIDDEN');
+  });
+
+  it('lets a session absent from acl.yaml claim, update content/outputs and finish or block a node end to end', async () => {
+    const id = await createBoardWith([addReadyNode('work'), addReadyNode('other'), addReadyNode('blocked_work')], [], {
+      paused: true,
+    });
+    // Completely absent from acl.yaml: no roles, no direct grants, no auto grants.
+    await store.setAcl(id, makeAcl('role_based', { sessions: {} }), HUMAN);
+    const actor = SESSION('sess-newcomer');
+
+    // 1. Claim a ready unassigned node.
+    let res = await store.patch(
+      id,
+      [
+        {
+          op: 'update_node',
+          node_id: 'work',
+          patch: { owner_session: 'sess-newcomer', status: 'running', summary: '认领开工', next_action: '执行任务' },
+        },
+      ],
+      { actor },
+    );
+    expect(res.ok, res.error?.message).toBe(true);
+    expect(await snapshotNode(id, 'work')).toMatchObject({
+      owner_session: 'sess-newcomer',
+      status: 'running',
+      summary: '认领开工',
+      next_action: '执行任务',
+    });
+
+    // 2. Update the node body (content.write owner:self).
+    res = await store.patch(
+      id,
+      [{ op: 'update_node_body', node_id: 'work', content: '# 节点work\n\n实施记录已更新。\n' }],
+      { actor },
+    );
+    expect(res.ok, res.error?.message).toBe(true);
+    expect(await fsp.readFile(path.join(root, `workflows/${id}/nodes/work.md`), 'utf8')).toContain('实施记录已更新');
+
+    // 3. Report progress fields and attach an output artifact (content.write owner:self).
+    res = await store.patch(
+      id,
+      [
+        { op: 'update_node', node_id: 'work', patch: { summary: '实施完成', next_action: '提交评审' } },
+        {
+          op: 'attach_artifact',
+          node_id: 'work',
+          output: { id: 'out_report', path: 'out/report.md', caption: '实施报告' },
+        },
+      ],
+      { actor },
+    );
+    expect(res.ok, res.error?.message).toBe(true);
+    let node = await snapshotNode(id, 'work');
+    expect(node).toMatchObject({ owner_session: 'sess-newcomer', summary: '实施完成', next_action: '提交评审' });
+    expect(await fsp.readFile(path.join(root, `workflows/${id}/nodes/work.md`), 'utf8')).toContain('out/report.md');
+
+    // 4. Mark done (runtime.report owner:self).
+    res = await store.patch(
+      id,
+      [{ op: 'update_node', node_id: 'work', patch: { status: 'done', summary: '已完成' } }],
+      { actor },
+    );
+    expect(res.ok, res.error?.message).toBe(true);
+    node = await snapshotNode(id, 'work');
+    expect(node).toMatchObject({ status: 'done', summary: '已完成', owner_session: 'sess-newcomer' });
+
+    // 5. Claim another ready node and mark it blocked with a blocker_reason.
+    res = await store.patch(
+      id,
+      [{ op: 'update_node', node_id: 'blocked_work', patch: { owner_session: 'sess-newcomer', status: 'running' } }],
+      { actor },
+    );
+    expect(res.ok, res.error?.message).toBe(true);
+    res = await store.patch(
+      id,
+      [
+        {
+          op: 'update_node',
+          node_id: 'blocked_work',
+          patch: { status: 'blocked', blocker_reason: '缺少接口文档' },
+        },
+      ],
+      { actor },
+    );
+    expect(res.ok, res.error?.message).toBe(true);
+    expect(await snapshotNode(id, 'blocked_work')).toMatchObject({
+      status: 'blocked',
+      blocker_reason: '缺少接口文档',
+      owner_session: 'sess-newcomer',
+    });
+
+    // 6. Still cannot modify nodes that do not belong to this session.
+    res = await store.patch(
+      id,
+      [{ op: 'update_node_body', node_id: 'other', content: '# 节点other\n\n不该写入的内容。\n' }],
+      { actor },
+    );
+    expect(res.ok).toBe(false);
+    expect(res.error?.code).toBe('FORBIDDEN');
+    expect(await fsp.readFile(path.join(root, `workflows/${id}/nodes/other.md`), 'utf8')).not.toContain('不该写入的内容');
+    res = await store.patch(
+      id,
+      [{ op: 'update_node', node_id: 'other', patch: { status: 'done', summary: '越权修改' } }],
+      { actor },
+    );
+    expect(res.ok).toBe(false);
+    expect(res.error?.code).toBe('FORBIDDEN');
+    expect(await snapshotNode(id, 'other')).toMatchObject({ status: 'ready', summary: '' });
+
+    // 7. Freeze still wins over the implicit owner grant (node and group freeze).
+    res = await store.patch(
+      id,
+      [{ op: 'set_frozen', target_kind: 'node', target_id: 'work', frozen: true }],
+      { actor: HUMAN },
+    );
+    expect(res.ok, res.error?.message).toBe(true);
+    res = await store.patch(
+      id,
+      [{ op: 'update_node', node_id: 'work', patch: { summary: '冻结后不应成功' } }],
+      { actor },
+    );
+    expect(res.ok).toBe(false);
+    expect(res.error?.code).toBe('FROZEN_BY_HUMAN');
+    expect((await snapshotNode(id, 'work')).summary).toBe('已完成');
+
+    // 8. `allow_claim_unassigned: false` disables both claiming and the implicit follow-up grant.
+    res = await store.patch(
+      id,
+      [{ op: 'set_frozen', target_kind: 'node', target_id: 'work', frozen: false }],
+      { actor: HUMAN },
+    );
+    expect(res.ok, res.error?.message).toBe(true);
+    await store.setAcl(id, makeAcl('role_based', { allow: false, sessions: {} }), HUMAN);
+    res = await store.patch(
+      id,
+      [{ op: 'update_node', node_id: 'work', patch: { summary: '关闭认领后不应成功' } }],
+      { actor },
+    );
+    expect(res.ok).toBe(false);
+    expect(res.error?.code).toBe('FORBIDDEN');
+    res = await store.patch(
+      id,
+      [{ op: 'update_node', node_id: 'other', patch: { owner_session: 'sess-newcomer', status: 'running' } }],
+      { actor },
+    );
+    expect(res.ok).toBe(false);
+    expect(res.error?.code).toBe('FORBIDDEN');
   });
 
   it('accepts a minimal claim patch with only owner_session', async () => {
@@ -433,7 +581,11 @@ describe('Stage 3 claim: store integration', () => {
 
   it('honors allow_claim_unassigned: false in role_based, true in strict, and leaves open mode unaffected', async () => {
     // role_based + explicit false
-    const falseBoard = await createBoardWith([addReadyNode('a'), addReadyNode('owned', { owner_session: 'sess-worker' })]);
+    const falseBoard = await createBoardWith([
+      addReadyNode('a'),
+      addReadyNode('owned', { owner_session: 'sess-worker' }),
+      addReadyNode('owned_free', { owner_session: 'sess-free' }),
+    ]);
     await store.setAcl(
       falseBoard,
       makeAcl('role_based', {
@@ -458,6 +610,14 @@ describe('Stage 3 claim: store integration', () => {
     );
     expect(normal.ok, normal.error?.message).toBe(true);
     expect((await snapshotNode(falseBoard, 'owned')).summary).toBe('正常修改');
+    // A role-less owner has no implicit follow-up grant when claiming is disabled.
+    const freeDenied = await store.patch(
+      falseBoard,
+      [{ op: 'update_node', node_id: 'owned_free', patch: { summary: '不应成功' } }],
+      { actor: SESSION('sess-free') },
+    );
+    expect(freeDenied.ok).toBe(false);
+    expect(freeDenied.error?.code).toBe('FORBIDDEN');
 
     // strict + explicit true
     const strictTrue = await createBoardWith([addReadyNode('a')]);
@@ -474,8 +634,8 @@ describe('Stage 3 claim: store integration', () => {
       [{ op: 'update_node', node_id: 'a', patch: { summary: '无权限' } }],
       { actor: SESSION('sess-norole') },
     );
-    expect(strictFollow.ok).toBe(false);
-    expect(strictFollow.error?.code).toBe('FORBIDDEN');
+    expect(strictFollow.ok, strictFollow.error?.message).toBe(true);
+    expect((await snapshotNode(strictTrue, 'a')).summary).toBe('无权限');
 
     // strict + default (undefined) denies
     const strictDefault = await createBoardWith([addReadyNode('a')]);

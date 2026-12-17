@@ -67,7 +67,7 @@
 
 - **内容**：Markdown 安全渲染预览；原文按行号展示，可拖选连续行用于生成 `@node:<id>#L<start>-L<end>` 引用（行号与 sha256 由服务端校验）；原始编辑区可保存正文。
 - **产出图**：自动收集 front matter `outputs` 与正文 Markdown 图片；缩略图懒加载、点击灯箱看原图、置顶（决定封面）、移除、两张图左右并排对比；支持按图生成 `@node:<id>#img:<output_id>` 引用。**`.svg` 产出物**在缩略图列表、灯箱与卡片封面角标上都提供「编辑 SVG」入口，打开交互式 SVG 图件工作台。
-- **协作交接（原地可编辑）**：抽屉顶部固定显示「协作交接」卡片，可直接修改 **状态**（7 状态，冻结节点禁用并提示原因）、**负责人**（未分配或会话列表）、`blocker_reason`（卡点原因，柔和 danger 底）与 `next_action`（下一步 / 期望动作，柔和 info 底），支持「保存交接 / 还原」。保存只把实际变化的字段组成单条标准 `update_node` patch 落盘，进入撤销历史并经 SSE 同步；清空文本发送 `null`，负责人清空表示未分配。与卡片原因条、Agent `canvas_read(view="briefing")` 保持同一份结构化语义。
+- **协作交接（原地可编辑）**：抽屉顶部固定显示「协作交接」卡片，可直接修改 **状态**（7 状态）、**负责人**（未分配或会话列表）、`blocker_reason`（卡点原因，柔和 danger 底）与 `next_action`（下一步 / 期望动作，柔和 info 底），支持「保存交接 / 还原」。冻结节点在卡片顶部标注 **「已冻结 · 仅人类可改」**，全部字段仍可由人类编辑（冻结只约束会话侧修改；人类可在画布解锁）。保存只把实际变化的字段组成单条标准 `update_node` patch 落盘，进入撤销历史并经 SSE 同步；清空文本发送 `null`，负责人清空表示未分配。与卡片原因条、Agent `canvas_read(view="briefing")` 保持同一份结构化语义。
 - **批注**：查看/追加 `notes.jsonl` 批注与评审结论（verdict），显示指令块（directives）与最近评审结果。
 - **提议**：该节点相关的待审批提议入口。
 - **错误**：解析问题、缺失源文件等诊断信息与原始内容。
@@ -123,7 +123,7 @@
 
 - **协作权限模式**：三张单选卡片即时切换 `open`（开放协作：会话可直接写入）/ `role_based`（角色管控：按会话角色与自动授权判定）/ `strict`（严格模式：写入前需人工审批或一次性票据），当前模式高亮展示。
 - **会话授权**：列出当前/近期工作区会话（标记当前与运行中会话），展示显式角色与自动授权能力；可为会话选择 `roles.yaml` 中的角色一键「授予 / 添加角色」（保留已有角色并集），或「撤销角色」（同时移除该会话绑定与匹配的自动授权）。
-- **未分配节点认领策略**：开关 `allow_claim_unassigned`（`role_based` 默认开启；可显式设为 `true/false`）。开启后，普通工作区会话可对 **状态为 `ready`、`owner_session` 为空、未冻结、可正常解析** 的节点执行认领式 `update_node`：仅允许设置 `owner_session` 为自己、`status: "running"` 以及 `summary` / `next_action`（不可夹带其他字段）；认领后即满足 `owner:self` 范围，可继续汇报进度与更新正文。节点或所属分组冻结、节点非 ready/已分配/降级、或试图夹带其他字段都会按原权限规则拒绝。
+- **未分配节点认领策略**：开关 `allow_claim_unassigned`（`role_based` 默认开启；可显式设为 `true/false`）。开启后，普通工作区会话可对 **状态为 `ready`、`owner_session` 为空、未冻结、可正常解析** 的节点执行认领式 `update_node`：仅允许设置 `owner_session` 为自己、`status: "running"` 以及 `summary` / `next_action`（不可夹带其他字段）。认领后，**未在 `acl.yaml` 配置角色的普通会话**对 `owner_session` 为自己的未冻结节点隐式拥有 `owner:self` 范围内的 `runtime.report` 与 `content.write`：可更新正文、摘要、产出物并标记 `done` / `blocked`（填写 `blocker_reason`），无需额外配置角色；对不属于自己的节点仍然无权修改。节点或所属分组冻结仍优先返回 `FROZEN_BY_HUMAN`，`allow_claim_unassigned: false` 时认领与隐式 owner 授权同时关闭。节点非 ready/已分配/降级、或试图夹带其他字段都会按原权限规则拒绝。
 - **自动授权（auto_grants）**：查看每条自动授权的会话、能力、范围、原因/时间；支持一键「清除全部自动授权」。
 - **自动化规则**：开关 `automation.auto_advance`（自动推进 `pending → ready / waiting_review`）；逐条查看规则表达式与通知会话并开关每条规则的 `enabled`；修改通过 `set_automation` 写入 `BOARD.md` 的 workflow-graph 并进入 SSE/撤销链路。空规则时给出配置提示。
 - 弹窗在窄侧边栏内自适应（顶层遮罩限制在插件面板内，不再溢出面板），浅/深色主题均使用统一 token；Esc / 点击遮罩 / 关闭按钮退出。
@@ -140,6 +140,8 @@
 - **可执行下一步**：`ready` 节点的 `next_action`、负责会话与路径；
 - 其他未归档画板的一行进度摘要；
 - 末尾 **AI 协作约定**（2–3 行）：先读 `canvas_read(view="briefing")` / BRIEFING.md、认领未分配 ready 节点、完成或受阻时填写 `next_action` / `blocker_reason`，无权限的结构改动改用 `canvas_propose`。
+
+`canvas_read(view="briefing")` 返回与 `BRIEFING.md` 对齐的 `running` 数组（结构同 `ready`，含 `id / title / owner_session / summary / next_action` 等）和 `groups` 阶段进度摘要（`id / label / done / total`，按 `layout.groups` 顺序；有未分组节点时末尾附带 `id: ""`、`label: "未分组"` 一项）。
 
 新启动的 AI 会话只需读取该文件即可发现当前活跃画板与需要人工介入的节点，无需人工提醒。
 
@@ -339,7 +341,7 @@ roles:
 | 工具 | 用途 | 关键参数 |
 |---|---|---|
 | `canvas_list_boards` | 列出工作区画板（进度、是否暂停、默认画板）及当前会话在各画板的角色/能力 | 无 |
-| `canvas_read` | 分层读取：`briefing`（态势简报：进度、分组完成度、可执行 ready 节点及 owner_session、进行中 running 节点、阻塞/失败原因、`blocker_reason` / `next_action` 结构化交接字段、待审批门、待处理提议/预览计数、最近 10 条动态）、`summary`（拓扑+节点摘要+分组完成度+便签正文）、`subgraph`（节点邻域）、`node_detail`（正文/front matter/批注/产出元数据 + 默认附带 `upstream` / `downstream` 直接上下游精简上下文）、`layout`（坐标/分组/便签）、`proposals`（待审提议与预览） | `view`（必填）、`board_id`、`node_id`、`depth`、`include_neighbors`（仅 node_detail；默认 `true`，显式 `false` 可精简输出） |
+| `canvas_read` | 分层读取：`briefing`（态势简报：进度、`groups` 阶段进度摘要 `id/label/done/total`、可执行 ready 节点及 owner_session、`running` 进行中节点（结构同 ready，含 owner_session/summary/next_action）、阻塞/失败原因、`blocker_reason` / `next_action` 结构化交接字段、待审批门、待处理提议/预览计数、最近 10 条动态）、`summary`（拓扑+节点摘要+分组完成度+便签正文）、`subgraph`（节点邻域）、`node_detail`（正文/front matter/批注/产出元数据 + 默认附带 `upstream` / `downstream` 直接上下游精简上下文）、`layout`（坐标/分组/便签）、`proposals`（待审提议与预览） | `view`（必填）、`board_id`、`node_id`、`depth`、`include_neighbors`（仅 node_detail；默认 `true`，显式 `false` 可精简输出） |
 | `canvas_create_board` | 创建项目工作流画板：`template=pipeline` 或直接传 `groups / nodes / edges` 一次建板并默认分组复合排版；工作区尚无画板时任何会话可直接创建，已有画板时需 `topology.write`（否则提示改用 `canvas_propose` 或请人类创建） | `title`、`id`、`template`、`groups`、`nodes`、`edges`、`auto_layout` |
 | `canvas_patch` | 声明式修改（节点/正文/边/布局/状态/产出/审批门/分组/便签/自动化）。`ops` 用 `oneOf` 描述 22 种高频操作精确字段（含 `blocker_reason` / `next_action`），结构不合法返回 `INVALID_OP` 与 `op_index / expected_fields / field_hints`；支持 `auto_layout=true` 在同一提交内自动排版（带 `ticket_id` 时不可用）。若因缺少写入权限被拒（`FORBIDDEN` 且涉及 write 能力），返回保留原错误并附带 `hint` 与 `fallback: { tool: "canvas_propose", arguments: { board_id, reason, ops, base_rev? } }`，可直接将 `arguments` 传给 `canvas_propose`；冻结/仅 admin/仅人类操作/非权限错误不附加。返回 `PatchResult` | `ops`（必填）、`board_id`、`base_rev`、`ticket_id`、`auto_layout` |
 | `canvas_auto_layout` | 对整板执行分组复合 ELK 排版（组内布局 → 分组包围盒 → 组间排列），返回 `PatchResult` 与 `layout_check`（重叠/越界/交叉边/悬空边） | `board_id`、`direction`（RIGHT/DOWN）、`base_rev` |
@@ -511,7 +513,7 @@ dsh plugin --profile web add link:$(pwd)
 ```bash
 pnpm test:core             # 核心纯模块测试（md-codec、schema、permissions、tickets、layout、layout-check、store）
 pnpm test:integration      # Host 路由/工具/监听器/资产与 SVG 接口的假 ctx 集成测试
-pnpm test                  # 全部 vitest（当前 37 个文件 / 601 个测试）
+pnpm test                  # 全部 vitest（当前 37 个文件 / 604 个测试）
 pnpm exec tsc -p tsconfig.json --noEmit   # TypeScript 类型检查
 pnpm build                 # scripts/build.mjs：打包 Host ESM 与 Client bundle
 node scripts/build-styles.mjs # 由 XYFlow 基础样式 + app.css + styles/*.css 模块生成 packages/web-ui/src/styles.ts

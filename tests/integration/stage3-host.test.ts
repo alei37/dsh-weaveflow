@@ -251,6 +251,96 @@ describe('Stage 3 host: canvas_read node_detail neighbors', () => {
   });
 });
 
+describe('Stage 3 host: briefing running + groups progress', () => {
+  it('exposes running nodes and group done/total progress matching BRIEFING.md', async () => {
+    const definition = host.tools.get('canvas_read');
+    const schemaText = JSON.stringify(definition.parameters.properties.view.description ?? '') + ' ' + String(definition.description ?? '');
+    expect(schemaText).toContain('running');
+    expect(schemaText).toContain('groups');
+    expect(schemaText).toContain('id/label/done/total');
+
+    await createBoardViaHttp(host, { id: 'br', title: '简报对齐' }, SESS_MAIN);
+    const setup = await humanPatch(host, 'br', [
+      { op: 'add_group', group: { id: 'g_prep', label: '准备' } },
+      { op: 'add_group', group: { id: 'g_build', label: '实现' } },
+      {
+        op: 'add_node',
+        node: { id: 'done1', title: '完成项', kind: 'step', status: 'done' },
+        layout: { group_id: 'g_prep' },
+      },
+      {
+        op: 'add_node',
+        node: {
+          id: 'run1',
+          title: '进行中任务',
+          kind: 'step',
+          status: 'running',
+          owner_session: SESS_OTHER,
+          summary: '正在实现',
+          next_action: '补充测试',
+        },
+        layout: { group_id: 'g_build' },
+      },
+      {
+        op: 'add_node',
+        node: { id: 'ready1', title: '就绪项', kind: 'step', status: 'ready', owner_session: SESS_MAIN, summary: '等待开始' },
+        layout: { group_id: 'g_build' },
+      },
+      {
+        op: 'add_node',
+        node: {
+          id: 'free1',
+          title: '未分组项',
+          kind: 'step',
+          status: 'running',
+          owner_session: SESS_OTHER,
+          summary: '未分组进行中',
+        },
+      },
+    ]);
+    expect(setup.status, JSON.stringify(setup.json)).toBe(200);
+    expect(setup.json.ok, JSON.stringify(setup.json)).toBe(true);
+
+    const briefing = await callTool('canvas_read', { board_id: 'br', view: 'briefing' });
+    expect(briefing.ok).toBe(true);
+    expect(briefing.running).toHaveLength(2);
+    expect(briefing.running.find((n: any) => n.id === 'run1')).toMatchObject({
+      id: 'run1',
+      title: '进行中任务',
+      status: 'running',
+      owner_session: SESS_OTHER,
+      summary: '正在实现',
+      next_action: '补充测试',
+      group_id: 'g_build',
+    });
+    expect(briefing.running.find((n: any) => n.id === 'free1')).toMatchObject({
+      id: 'free1',
+      title: '未分组项',
+      owner_session: SESS_OTHER,
+      summary: '未分组进行中',
+    });
+    expect(briefing.groups).toEqual([
+      { id: 'g_prep', label: '准备', done: 1, total: 1 },
+      { id: 'g_build', label: '实现', done: 0, total: 2 },
+      { id: '', label: '未分组', done: 0, total: 1 },
+    ]);
+    // Coordinates/body are still absent from the briefing payload.
+    expect(JSON.stringify(briefing)).not.toContain('"x":');
+  });
+
+  it('omits the ungrouped bucket when every node belongs to a configured group', async () => {
+    await createBoardViaHttp(host, { id: 'br2', title: '分组齐全' }, SESS_MAIN);
+    const setup = await humanPatch(host, 'br2', [
+      { op: 'add_group', group: { id: 'g1', label: '阶段一' } },
+      { op: 'add_node', node: { id: 'n1', title: '节点一', kind: 'step', status: 'done' }, layout: { group_id: 'g1' } },
+    ]);
+    expect(setup.status, JSON.stringify(setup.json)).toBe(200);
+    const briefing = await callTool('canvas_read', { board_id: 'br2', view: 'briefing' });
+    expect(briefing.groups).toEqual([{ id: 'g1', label: '阶段一', done: 1, total: 1 }]);
+    expect(briefing.running).toEqual([]);
+  });
+});
+
 describe('Stage 3 host: canvas_patch proposal fallback hint', () => {
   async function setupFallbackBoard(): Promise<void> {
     await createBoardViaHttp(host, { id: 'fb', title: '回退' }, SESS_MAIN);

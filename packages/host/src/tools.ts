@@ -1021,6 +1021,38 @@ function compactStickyNotes(snapshot: BoardSnapshot) {
   }));
 }
 
+/**
+ * Per-group phase progress for the briefing view, matching BRIEFING.md's
+ * `阶段进度` line: groups in `layout.groups` order, plus an `未分组` bucket
+ * only when ungrouped nodes exist. Keeps only id/label/done/total (no coords).
+ */
+function briefingGroups(snapshot: BoardSnapshot): Array<{ id: string; label: string; done: number; total: number }> {
+  const groups = snapshot.layout?.groups ?? [];
+  const known = new Set(groups.map((group) => group.id));
+  const totalByGroup = new Map<string, number>();
+  const doneByGroup = new Map<string, number>();
+  let ungroupedTotal = 0;
+  let ungroupedDone = 0;
+  for (const node of snapshot.nodes ?? []) {
+    const groupId = node.group_id;
+    if (typeof groupId === 'string' && groupId !== '' && known.has(groupId)) {
+      totalByGroup.set(groupId, (totalByGroup.get(groupId) ?? 0) + 1);
+      if (node.status === 'done') doneByGroup.set(groupId, (doneByGroup.get(groupId) ?? 0) + 1);
+    } else {
+      ungroupedTotal += 1;
+      if (node.status === 'done') ungroupedDone += 1;
+    }
+  }
+  const result = groups.map((group) => ({
+    id: group.id,
+    label: (typeof group.label === 'string' && group.label.trim() !== '' ? group.label.trim() : '') || group.id,
+    done: doneByGroup.get(group.id) ?? 0,
+    total: totalByGroup.get(group.id) ?? 0,
+  }));
+  if (ungroupedTotal > 0) result.push({ id: '', label: '未分组', done: ungroupedDone, total: ungroupedTotal });
+  return result;
+}
+
 function briefingReason(node: NodeSummary): string {
   const blocker = typeof node.blocker_reason === 'string' ? node.blocker_reason.trim() : '';
   const next = typeof node.next_action === 'string' ? node.next_action.trim() : '';
@@ -1345,7 +1377,9 @@ async function readTool(registry: WorkspaceRegistry, args: Record<string, any>, 
         done: counts.done ?? 0,
         counts,
       },
+      groups: briefingGroups(snapshot),
       ready: (snapshot.nodes ?? []).filter((node) => node.status === 'ready').map(briefingNode),
+      running: (snapshot.nodes ?? []).filter((node) => node.status === 'running').map(briefingNode),
       blocked: (snapshot.nodes ?? []).filter((node) => node.status === 'blocked').map(briefingProblemNode),
       failed: (snapshot.nodes ?? []).filter((node) => node.status === 'failed').map(briefingProblemNode),
       waiting_review: (snapshot.nodes ?? []).filter((node) => node.status === 'waiting_review').map(briefingNode),
@@ -1787,7 +1821,7 @@ const READ_PARAMS = {
       type: 'string',
       enum: ['briefing', 'summary', 'subgraph', 'node_detail', 'layout', 'proposals'],
       description:
-        '视图：briefing=态势简报（进度、可执行 ready、阻塞/失败原因+交接字段 blocker_reason/next_action、待审批门、待审提议/预览数、最近 10 条变更）；summary=紧凑拓扑（节点/边/分组进度/便签，无坐标）；subgraph=某节点邻域（需 node_id/depth）；node_detail=节点正文+批注+产出清单（需 node_id）；layout=坐标与分组；proposals=待审提议与预览',
+        '视图：briefing=态势简报（进度、groups 阶段进度 id/label/done/total、可执行 ready、running 进行中节点（含 owner_session/summary/next_action）、阻塞/失败原因+交接字段 blocker_reason/next_action、待审批门、待审提议/预览数、最近 10 条变更）；summary=紧凑拓扑（节点/边/分组进度/便签，无坐标）；subgraph=某节点邻域（需 node_id/depth）；node_detail=节点正文+批注+产出清单（需 node_id）；layout=坐标与分组；proposals=待审提议与预览',
     },
     board_id: { type: 'string', description: '画板 id；省略则使用默认画板' },
     node_id: { type: 'string', description: 'subgraph / node_detail 视图必填' },
@@ -1922,7 +1956,7 @@ export function registerAgentTools(deps: {
       name: 'canvas_read',
       definition: makeTool(
         'canvas_read',
-        '分层读取协作画布（避免上下文爆炸）；先用 canvas_list_boards 确认画板，读取后按需用 canvas_patch / canvas_note_append / canvas_propose：view=briefing 返回行动导向态势简报（进度、ready 可执行节点含 owner_session、阻塞/失败原因与交接字段 blocker_reason/next_action、waiting_review 待审批门、待审提议/预览数、最近 10 条 ops.jsonl 变更摘要；blocker_reason/next_action 可通过 canvas_patch 的 add_node/update_node 写入）；view=summary 返回紧凑拓扑、分组进度（id/label/collapsed/frozen/member_count/done_count）与便签（id/text），不含坐标与正文；subgraph 节点邻域；node_detail 读取节点正文/front matter/批注/指令/产出（修改前先读它），默认附带直接上下游上下文 upstream/downstream（include_neighbors=false 可精简）；layout 返回坐标/分组；proposals 返回待审提议与预览。先 briefing/summary 定位，再按需 node_detail。',
+        '分层读取协作画布（避免上下文爆炸）；先用 canvas_list_boards 确认画板，读取后按需用 canvas_patch / canvas_note_append / canvas_propose：view=briefing 返回行动导向态势简报（进度、groups 阶段进度摘要 id/label/done/total（与 BRIEFING.md 一致）、ready 可执行节点含 owner_session、running 进行中节点含 owner_session/summary/next_action、阻塞/失败原因与交接字段 blocker_reason/next_action、waiting_review 待审批门、待审提议/预览数、最近 10 条 ops.jsonl 变更摘要；blocker_reason/next_action 可通过 canvas_patch 的 add_node/update_node 写入）；view=summary 返回紧凑拓扑、分组进度（id/label/collapsed/frozen/member_count/done_count）与便签（id/text），不含坐标与正文；subgraph 节点邻域；node_detail 读取节点正文/front matter/批注/指令/产出（修改前先读它），默认附带直接上下游上下文 upstream/downstream（include_neighbors=false 可精简）；layout 返回坐标/分组；proposals 返回待审提议与预览。先 briefing/summary 定位，再按需 node_detail。',
         READ_PARAMS,
         (args, exec) => readTool(registry, args, exec),
       ),

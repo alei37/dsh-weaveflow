@@ -121,9 +121,21 @@ export function HandoffEditor({ summary, sessions, store, onSaved }: HandoffEdit
       <div className="cc-drawer-handoff-title">
         <IconInfo size={12} />
         <span>协作交接</span>
+        {frozen ? (
+          <span
+            className="cc-handoff-frozen"
+            role="note"
+            title="节点已冻结：会话侧不可修改，人类仍可通过画布或此面板编辑，解锁请使用画布冻结按钮"
+          >
+            <IconLock size={10} />
+            已冻结 · 仅人类可改
+          </span>
+        ) : null}
         {dirty ? <span className="cc-handoff-dirty">未保存</span> : null}
         <span className="cc-drawer-spacer" />
-        <span className="cc-handoff-hint">状态、负责人与卡点对协作会话可见</span>
+        <span className="cc-handoff-hint">
+          {frozen ? '冻结约束会话，人类仍可编辑' : '状态、负责人与卡点对协作会话可见'}
+        </span>
       </div>
 
       <div className="cc-handoff-grid">
@@ -134,7 +146,7 @@ export function HandoffEditor({ summary, sessions, store, onSaved }: HandoffEdit
             name="status"
             aria-label="状态"
             value={draft.status}
-            disabled={frozen || busy}
+            disabled={busy}
             onChange={(event) => updateDraft({ status: event.target.value as HandoffDraft['status'] })}
           >
             {NODE_STATUSES.map((status: NodeStatus) => (
@@ -143,12 +155,6 @@ export function HandoffEditor({ summary, sessions, store, onSaved }: HandoffEdit
               </option>
             ))}
           </select>
-          {frozen ? (
-            <span className="cc-handoff-note">
-              <IconLock size={10} />
-              节点已冻结，需在画布解锁
-            </span>
-          ) : null}
         </label>
 
         <label className="cc-handoff-field">

@@ -163,7 +163,7 @@ describe('Stage 2 components (server render)', () => {
     expect(html).toContain('cc-drawer-handoff-label')
   })
 
-  it('disables status and shows the frozen note for frozen nodes', () => {
+  it('keeps all handoff fields editable for humans and shows the frozen notice for frozen nodes', () => {
     const store = { patch: async () => ({ ok: true, applied: true }) } as unknown as CanvasStore
     const html = renderToStaticMarkup(
       React.createElement(HandoffEditor, {
@@ -173,8 +173,15 @@ describe('Stage 2 components (server render)', () => {
         onSaved() {},
       }),
     )
-    expect(html).toContain('节点已冻结，需在画布解锁')
-    expect(html).toMatch(/name="status"[^>]*disabled=""/)
+    expect(html).toContain('已冻结 · 仅人类可改')
+    expect(html).toContain('cc-handoff-frozen')
+    // Frozen nodes are session-read-only, but the human-facing handoff editor
+    // stays fully editable (no split between status and handoff text fields).
+    expect(html).not.toMatch(/name="status"[^>]*disabled=""/)
+    expect(html).not.toMatch(/name="owner_session"[^>]*disabled=""/)
+    expect(html).not.toMatch(/name="blocker_reason"[^>]*disabled=""/)
+    expect(html).not.toMatch(/name="next_action"[^>]*disabled=""/)
+    expect(html).toContain('data-frozen="true"')
     // save is disabled when nothing changed
     expect(html).toMatch(/cc-handoff-save[^>]*disabled=""/)
   })

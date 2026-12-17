@@ -466,11 +466,25 @@ describe('WorkspaceStore permissions and tickets', () => {
     return id;
   }
 
-  it('denies un-granted sessions and allows role grants', async () => {
+  it('denies unrelated sessions, allows implicit owner follow-up and role grants', async () => {
     const id = await boardWithNode();
-    const before = await store.patch(id, [{ op: 'update_node', node_id: 'a', patch: { summary: 'x' } }], { actor: SESSION('session-worker') });
+    // An unrelated, un-granted session cannot touch a node owned by someone else.
+    const before = await store.patch(
+      id,
+      [{ op: 'update_node', node_id: 'a', patch: { summary: 'x' } }],
+      { actor: SESSION('session-other') },
+    );
     expect(before.ok).toBe(false);
     expect(before.error?.code).toBe('FORBIDDEN');
+    // Under the default role_based ACL a role-less owner may follow up on its
+    // own node within owner:self (implicit owner grant; claim flow closure).
+    const implicitOwner = await store.patch(
+      id,
+      [{ op: 'update_node', node_id: 'a', patch: { summary: '隐式 owner 更新' } }],
+      { actor: SESSION('session-worker') },
+    );
+    expect(implicitOwner.ok, implicitOwner.error?.message).toBe(true);
+    expect((await store.getSnapshot(id, HUMAN)).nodes.find((node) => node.id === 'a')?.summary).toBe('隐式 owner 更新');
     const acl = {
       schema_version: 1,
       mode: 'role_based' as const,

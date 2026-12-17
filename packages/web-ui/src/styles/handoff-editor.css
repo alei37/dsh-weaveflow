@@ -30,6 +30,24 @@
   font-weight: 700;
   line-height: 1;
 }
+.cc-handoff-frozen {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  gap: 4px;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: var(--cc-r-pill);
+  background: var(--cc-warn-soft);
+  color: var(--cc-warn);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  white-space: nowrap;
+}
+.cc-handoff-frozen svg {
+  flex: 0 0 auto;
+}
 .cc-handoff-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
