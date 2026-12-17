@@ -7,6 +7,7 @@
  * store is dropped after a grace period.
  */
 import { useMemo, useSyncExternalStore } from 'react'
+import { changedNodeIds } from './collab'
 import {
   EVENTS_PATH,
   type AssignRequest,
@@ -53,6 +54,9 @@ export interface CanvasStoreState {
   lens: Lens
   showThumbs: boolean
   lastContextAt: number
+  /** Node ids touched by an external SSE-triggered snapshot refresh (flash ~1.5s). */
+  flashNodeIds: string[]
+  flashSeq: number
 }
 
 interface Prefs {
@@ -162,6 +166,7 @@ export class CanvasStore {
   private notifiedAlerts = new Set<string>()
   private disposed = false
   private lastContextFetch = 0
+  private sseRefreshPending = false
 
   constructor(sessionId: string) {
     const prefs = loadPrefs()
@@ -184,6 +189,8 @@ export class CanvasStore {
       lens: prefs.lens,
       showThumbs: prefs.showThumbs,
       lastContextAt: 0,
+      flashNodeIds: [],
+      flashSeq: 0,
     }
   }
 
@@ -318,8 +325,11 @@ export class CanvasStore {
     const { workspaceKey, sessionId } = this.state
     if (!workspaceKey) return
     const seq = ++this.snapSeq
+    const flashBase = mode === 'refresh' ? this.state.snapshot : null
+    const flashFromSse = mode === 'refresh' && this.sseRefreshPending
+    this.sseRefreshPending = false
     if (mode === 'switch') {
-      this.set({ activeBoardId: boardId, snapshot: null, syncing: true, syncError: null, phase: 'loading', error: null })
+      this.set({ activeBoardId: boardId, snapshot: null, syncing: true, syncError: null, phase: 'loading', error: null, flashNodeIds: [] })
     } else {
       this.set({ syncing: true })
     }
@@ -334,6 +344,13 @@ export class CanvasStore {
       const rev = typeof snap.rev === 'number' ? snap.rev : 0
       this.revs.set(boardId, Math.max(this.revs.get(boardId) ?? 0, rev))
       const sessions = Array.isArray(res.sessions) && res.sessions.length > 0 ? res.sessions : this.state.sessions
+      let flashPatch: Partial<CanvasStoreState> = {}
+      if (flashFromSse && flashBase && flashBase.board?.id === snap.board?.id) {
+        const changed = changedNodeIds(flashBase, snap)
+        if (changed.length > 0) {
+          flashPatch = { flashNodeIds: changed, flashSeq: this.state.flashSeq + 1 }
+        }
+      }
       this.set({
         snapshot: snap,
         phase: 'ready',
@@ -343,6 +360,7 @@ export class CanvasStore {
         refreshTick: this.state.refreshTick + 1,
         sessions,
         boards: mergeBoardListing(this.state.boards, snap),
+        ...flashPatch,
         lastContextAt: this.state.lastContextAt,
       })
       if (snap.layout_recovered && this.recoveredBoards.get(boardId) !== rev) {
@@ -871,6 +889,7 @@ export class CanvasStore {
     const boardId = event?.board_id
     const active = this.state.activeBoardId
     if (!boardId || boardId === active) {
+      if (!hello) this.sseRefreshPending = true
       this.scheduleRefresh(hello ? 40 : 220)
     }
     this.scheduleContextRefresh(1800)

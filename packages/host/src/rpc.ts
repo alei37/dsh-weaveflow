@@ -2,7 +2,7 @@
  * rpc.ts — Host HTTP API under `API_PREFIX` (`/api/plugins/dsh-weaveflow`).
  *
  * One prefix route (`auth: 'required'`) handles:
- *   GET  /context /board /node /files /sessions /asset /asset/svg /events(SSE)
+ *   GET  /context /board /node /files /sessions /activity /asset /asset/svg /events(SSE)
  *   POST /patch /board /undo /proposal/decide /preview/decide /note
  *        /assign /ticket/revoke /alert /acl /asset/svg
  *
@@ -502,6 +502,59 @@ async function handleBoardGet(deps: RpcDeps, url: URL, res: any): Promise<void> 
   );
   const sessions = await deps.registry.listSessionsSafe(runtime.root, sessionId || undefined);
   sendJson(res, 200, { ok: true, snapshot, sessions });
+}
+
+/** Activity limit: default 30; numeric values are clamped to 1..100, junk falls back. */
+function activityLimit(url: URL): number {
+  const raw = getParam(url, 'limit');
+  if (!raw) return 30;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed)) return 30;
+  return Math.max(1, Math.min(100, Math.floor(parsed)));
+}
+
+async function handleActivityGet(deps: RpcDeps, url: URL, res: any): Promise<void> {
+  const sessionId = getParam(url, 'sessionId');
+  const workspace = getParam(url, 'workspace');
+  const runtime = await resolveRuntimeQuery(deps.registry, workspace, sessionId);
+  const boardParam = getParam(url, 'board') || getParam(url, 'board_id');
+  const boardId = await runtime.store.resolveBoardId(boardParam || undefined);
+  if (!boardId) {
+    throw new HttpError(
+      404,
+      'BOARD_NOT_FOUND',
+      boardParam ? `画板不存在：${boardParam}` : '工作区还没有画板，请先创建画板',
+    );
+  }
+  const activity = await runtime.store.getBoardActivity(boardId, {
+    limit: activityLimit(url),
+    include_notes: true,
+  });
+  // Best-effort session title enrichment for session actors: a missing/empty
+  // session list simply leaves the core actor unchanged.
+  let sessions: SessionInfo[] = [];
+  try {
+    sessions = await deps.registry.listSessionsSafe(runtime.root, sessionId || undefined);
+  } catch {
+    sessions = [];
+  }
+  const titles = new Map<string, string>();
+  for (const session of sessions) {
+    const title = (session.displayTitle || session.title || '').trim();
+    if (session.sessionId && title) titles.set(session.sessionId, title);
+  }
+  const entries = activity.entries.map((entry) => {
+    if (entry.actor.kind !== 'session' || !entry.actor.session_id) return entry;
+    const title = titles.get(entry.actor.session_id);
+    if (!title) return entry;
+    return { ...entry, actor: { ...entry.actor, session_title: title } };
+  });
+  sendJson(res, 200, {
+    ok: true,
+    board_id: activity.board_id,
+    rev: activity.rev,
+    entries,
+  });
 }
 
 async function handleNodeGet(deps: RpcDeps, url: URL, res: any): Promise<void> {
@@ -1286,6 +1339,8 @@ export function createCanvasHttpHandler(
             return await handleFilesGet(deps, url, res);
           case '/sessions':
             return await handleSessionsGet(deps, url, res);
+          case '/activity':
+            return await handleActivityGet(deps, url, res);
           case '/asset':
             return await handleAssetGet(deps, url, res, method);
           case '/asset/svg':

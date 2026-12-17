@@ -17,14 +17,22 @@ import type { CardNodeData, GhostNodeData, GroupNodeData, StickyNodeData } from 
 import {
   IconAlert,
   IconArtifact,
+  IconCheck,
   IconChevronDown,
   IconChevronRight,
   IconLock,
   IconPencil,
   IconProposals,
+  IconX,
   KindGlyph,
 } from './icons'
 import { SafeImage } from './ui'
+import {
+  isGateWaitingReview,
+  ownerMicroBadge,
+  statusPopoverFrozenNote,
+  statusPopoverOptions,
+} from './collab'
 import { cn, truncate } from './util'
 
 function gateModeLabel(mode?: string): string {
@@ -58,10 +66,36 @@ export const CardNode = memo(function CardNode(props: NodeProps) {
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState(node.title)
   const inputRef = useRef<HTMLInputElement | null>(null)
+  const [statusOpen, setStatusOpen] = useState(false)
+  const statusWrapRef = useRef<HTMLSpanElement | null>(null)
 
   useEffect(() => {
     if (!editing) setDraft(node.title)
   }, [node.title, editing])
+
+  useEffect(() => {
+    if (!statusOpen) return
+    const onDown = (event: MouseEvent) => {
+      if (!statusWrapRef.current?.contains(event.target as Node)) setStatusOpen(false)
+    }
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        event.stopPropagation()
+        setStatusOpen(false)
+      }
+    }
+    document.addEventListener('mousedown', onDown, true)
+    document.addEventListener('keydown', onKey, true)
+    return () => {
+      document.removeEventListener('mousedown', onDown, true)
+      document.removeEventListener('keydown', onKey, true)
+    }
+  }, [statusOpen])
+
+  useEffect(() => {
+    setStatusOpen(false)
+  }, [node.frozen])
 
   useEffect(() => {
     if (editing) {
@@ -105,6 +139,13 @@ export const CardNode = memo(function CardNode(props: NodeProps) {
   ]
     .filter((part): part is string => Boolean(part))
     .join(' · ')
+  const gateWaiting = isGateWaitingReview({ kind, status })
+  const statusOptions = statusPopoverOptions(node)
+  const frozenNote = statusPopoverFrozenNote(node)
+  const ownerMicro = ownerMicroBadge({ owner_session: node.owner_session, owner_role: node.owner_role })
+  const outputCount = node.outputs?.length ?? 0
+  const alertCount = data.alertCount ?? 0
+  const showSignals = Boolean(ownerMicro) || outputCount > 0 || alertCount > 0
 
   return (
     <div
@@ -116,6 +157,7 @@ export const CardNode = memo(function CardNode(props: NodeProps) {
         cover && 'cc-card-has-cover',
         isMissing && 'cc-card-missing',
         isDegraded && 'cc-card-degraded',
+        data.running && 'cc-card-running',
         props.selected && 'cc-card-selected',
       )}
       style={
@@ -215,10 +257,123 @@ export const CardNode = memo(function CardNode(props: NodeProps) {
           ) : null}
 
           <div className="cc-card-foot" title={footTitle || undefined}>
-            <span className="cc-status-pill" title={`状态：${statusLabel(status)}`}>
-              <span className="cc-status-dot" />
-              {statusLabel(status)}
+            <span className="cc-status-wrap nodrag nopan" ref={statusWrapRef}>
+              <button
+                type="button"
+                className={cn('cc-status-pill', 'cc-status-pill-btn', statusOpen && 'cc-status-pill-open')}
+                title={
+                  node.frozen
+                    ? `状态：${statusLabel(status)}（节点已冻结${node.frozen_by ? ` · ${node.frozen_by}` : ''}，无法切换）`
+                    : `状态：${statusLabel(status)}（点击切换）`
+                }
+                aria-haspopup="listbox"
+                aria-expanded={statusOpen}
+                aria-disabled={node.frozen || undefined}
+                onMouseDown={stop}
+                onClick={(event) => {
+                  event.stopPropagation()
+                  setStatusOpen((open) => !open)
+                }}
+              >
+                <span className="cc-status-dot" />
+                {statusLabel(status)}
+              </button>
+              {statusOpen ? (
+                <div
+                  className="cc-status-pop nodrag nopan"
+                  role="listbox"
+                  aria-label="切换节点状态"
+                  onMouseDown={stop}
+                  onClick={stop}
+                  onDoubleClick={stop}
+                >
+                  {frozenNote ? (
+                    <div className="cc-status-pop-note">
+                      <IconLock size={11} />
+                      <span>{frozenNote}</span>
+                    </div>
+                  ) : null}
+                  {statusOptions.map((option) => (
+                    <button
+                      key={option.status}
+                      type="button"
+                      role="option"
+                      aria-selected={option.active}
+                      className={cn(
+                        'cc-status-opt',
+                        `cc-status-opt-${option.status}`,
+                        option.active && 'cc-status-opt-active',
+                      )}
+                      disabled={option.disabled}
+                      title={option.title}
+                      onClick={(event) => {
+                        event.stopPropagation()
+                        if (option.disabled) return
+                        setStatusOpen(false)
+                        actions.quickSetStatus(data.nodeId, option.status)
+                      }}
+                    >
+                      <span className="cc-status-dot" aria-hidden="true" />
+                      <span>{option.label}</span>
+                      {option.active ? <IconCheck size={11} className="cc-status-opt-check" /> : null}
+                    </button>
+                  ))}
+                  {gateWaiting && !node.frozen ? (
+                    <div className="cc-status-pop-gate">
+                      <button
+                        type="button"
+                        className="cc-gate-quick-btn cc-gate-approve"
+                        onClick={(event) => {
+                          event.stopPropagation()
+                          setStatusOpen(false)
+                          actions.quickGateDecision(data.nodeId, 'approve')
+                        }}
+                      >
+                        <IconCheck size={11} />
+                        通过
+                      </button>
+                      <button
+                        type="button"
+                        className="cc-gate-quick-btn cc-gate-reject"
+                        onClick={(event) => {
+                          event.stopPropagation()
+                          setStatusOpen(false)
+                          actions.quickGateDecision(data.nodeId, 'reject')
+                        }}
+                      >
+                        <IconX size={11} />
+                        驳回
+                      </button>
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
             </span>
+            {showSignals ? (
+              <span className="cc-card-signals">
+                {ownerMicro ? (
+                  <span
+                    className="cc-signal cc-signal-owner"
+                    style={{ '--cc-signal-color': data.ownerColor } as React.CSSProperties}
+                    title={ownerMicro.title}
+                  >
+                    {ownerMicro.text}
+                  </span>
+                ) : null}
+                {outputCount > 0 ? (
+                  <span className="cc-signal cc-signal-output" title={`${outputCount} 个产出物`}>
+                    <IconArtifact size={10} />
+                    {outputCount}
+                  </span>
+                ) : null}
+                {alertCount > 0 ? (
+                  <span className="cc-signal cc-signal-alert" title={`${alertCount} 条未忽略告警`}>
+                    <IconAlert size={10} />
+                    {alertCount}
+                  </span>
+                ) : null}
+              </span>
+            ) : null}
             {node.frozen ? (
               <span
                 className="cc-card-ind cc-ind-frozen"
@@ -373,6 +528,46 @@ export const CardNode = memo(function CardNode(props: NodeProps) {
           </div>
         ) : null}
       </div>
+
+      {gateWaiting ? (
+        <div
+          className="cc-gate-quick nodrag nopan"
+          role="group"
+          aria-label="审批门快捷操作"
+          onMouseDown={stop}
+          onClick={stop}
+          onDoubleClick={stop}
+        >
+          <button
+            type="button"
+            className="cc-gate-quick-btn cc-gate-approve"
+            disabled={Boolean(node.frozen)}
+            title={node.frozen ? '审批门已冻结，无法操作' : '通过审批门'}
+            onClick={(event) => {
+              event.stopPropagation()
+              if (node.frozen) return
+              actions.quickGateDecision(data.nodeId, 'approve')
+            }}
+          >
+            <IconCheck size={11} />
+            通过
+          </button>
+          <button
+            type="button"
+            className="cc-gate-quick-btn cc-gate-reject"
+            disabled={Boolean(node.frozen)}
+            title={node.frozen ? '审批门已冻结，无法操作' : '驳回审批门'}
+            onClick={(event) => {
+              event.stopPropagation()
+              if (node.frozen) return
+              actions.quickGateDecision(data.nodeId, 'reject')
+            }}
+          >
+            <IconX size={11} />
+            驳回
+          </button>
+        </div>
+      ) : null}
 
       {isMissing ? (
         <div className="cc-card-warning cc-warning-missing" title={node.source ? `源文件缺失：${node.source}` : '源文件缺失'}>

@@ -406,6 +406,14 @@ export function IconSearch(props: IconProps) {
   )
 }
 
+export function IconActivity(props: IconProps) {
+  return (
+    <Glyph {...props}>
+      <path d="M3 12h4l2.5-7 5 14 2.5-7h4" />
+    </Glyph>
+  )
+}
+
 export function IconFile(props: IconProps) {
   return (
     <Glyph {...props}>

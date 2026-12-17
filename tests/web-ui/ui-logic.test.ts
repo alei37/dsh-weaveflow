@@ -46,6 +46,8 @@ const actions: FlowActions = {
   setEdgeType() {},
   deleteEdge() {},
   openSvgEditor() {},
+  quickSetStatus() {},
+  quickGateDecision() {},
   beginInteraction() {},
   endInteraction() {},
 }

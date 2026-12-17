@@ -245,6 +245,10 @@ Responses: `{ ok: true, ... }` / `{ ok: false, error: { code, message, details? 
   outputs mtime via `refreshFromDisk({ paths: [node.source] })`.
 - `GET /files?workspace=` → `{ ok, files: MarkdownFileListing['files'] }`
 - `GET /sessions?workspace=&sessionId=` → `{ ok, sessions: SessionInfo[] }`
+- `GET /activity?workspace=&board=&sessionId=&limit=` → `{ ok, board_id, rev, entries: ActivityEntry[] }`
+  (newest-first merge of `ops.jsonl` change summaries and `notes.jsonl` notes;
+  limit default 30, clamped 1..100; session actors enriched with `session_title`
+  from `listSessionsSafe`; never returns raw `before`/`after` contents).
 - `GET /asset?workspace=&path=&t=&w=` → binary image; see plan §5.3
   (realpath containment, whitelist png/jpg/jpeg/webp/gif/svg, SVG gets
   `Content-Security-Policy: sandbox` + `X-Content-Type-Options: nosniff`,
@@ -284,6 +288,39 @@ Session resolution: client sends `sessionId`; host resolves `cwd` via
   loop-back routes from `routing.ts`; `layout.ts` `arrangeBoardWithGroups` does
   compound ELK layout, `grouping.ts` holds group drop/fit helpers, `phases.ts`
   computes phase chips, `theme.ts` resolves light/dark tokens.
+- Stage A (AI visibility): `tools.ts` describes `ops` with 12 high-frequency
+  `oneOf` branches (`add_node`, `update_node`, `update_node_body`,
+  `replace_node_lines`, `add_edge`, `update_edge`, `remove_edge`, `add_group`,
+  `set_node_layout`, `attach_artifact`, `append_directive`, `gate_decision`);
+  `validateAgentOps` / `enrichInvalidOpError` return `INVALID_OP` with
+  `details.{op_index, op, expected_fields, field_hints, hint}`. `set_frozen`
+  is human-only and excluded from agent schemas. `canvas_read` adds
+  `view="briefing"` and enriches `summary` with `groups`/`notes`;
+  `canvas_create_board` wraps `store.createBoardForAgent`; `canvas_auto_layout`
+  wraps `store.autoLayout`; `canvas_patch` accepts `auto_layout?: boolean`.
+  Core: `packages/core/src/arrange.ts` exports grouped ELK
+  `computeBoardLayout(graph, layout, opts)` and is subpath-exported as
+  `@dsh-weaveflow/core/arrange` (web-ui `layout.ts` re-exports it; do not import
+  the core root barrel into the client bundle). Store adds
+  `createBoardForAgent`, `getBoardActivity`, `autoLayout`, and `createBoard`
+  accepts `{ groups, nodes, edges, auto_layout }`.
+- Stage B (human UX): `packages/web-ui/src/collab.ts` holds pure helpers
+  (`statusFilterMatch`, `boardProgress`, `searchBoard`, `activityNodeTarget`,
+  `activityActorLabel`, `formatActivityTime`, `isNodeActiveRunning`,
+  `ownerMicroBadge`, `changedNodeIds`, `statusPopoverOptions`,
+  `statusPopoverFrozenNote`, `isGateWaitingReview`, `ASSIGN_PRESETS`,
+  `applyInstructionPreset`); `api.ts` adds `getActivity`. `CanvasPanel` owns
+  the topbar progress pill, 5 filter pills (tone classes `cc-filter-tone-*`;
+  active class `cc-top-filter-active`; do not reuse `cc-top-filter-active` as
+  a per-filter class), Ctrl/Cmd+K or `/` search popover and activity popover;
+  `CanvasBoard` owns focus-in-viewport, pulse state (1.5s), SSE diff flash
+  (`changedNodeIds`), running session set and quick status/gate actions;
+  `flow.ts` applies `cc-node-pulse` / `cc-node-dimmed` / `cc-node-running` on
+  React Flow node wrappers (`cc-rf-card-node`/`cc-rf-sticky-node`), while
+  `nodes.tsx` adds `cc-card-running` on the card root, status popover
+  (`.cc-status-pop`, `.cc-status-opt`, `.cc-status-pop-note`), gate quick
+  actions (`.cc-gate-quick`), micro signals (`.cc-card-signals`);
+  `AssignPopover` renders `.cc-preset-chip` for the 4 presets.
 - Phase 3 SVG workbench: `SvgEditorModal.tsx` (full-viewport `.cc-svg-editor`
   fixed overlay inside `.cc-root`, z-index 90; inline sanitized SVG DOM,
   layers/inspector/undo/source/save/conflict/AI handoff), pure helpers in

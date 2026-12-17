@@ -1,6 +1,7 @@
 /** Typed HTTP client for the `dsh-weaveflow` host plugin routes. */
 import {
   API_PREFIX,
+  type ActivityEntry,
   type Alert,
   type AssignRequest,
   type AssignResult,
@@ -161,6 +162,13 @@ export interface BoardResponse {
   sessions: SessionInfo[]
 }
 
+export interface ActivityResponse {
+  ok: boolean
+  board_id: string
+  rev: number
+  entries: ActivityEntry[]
+}
+
 export interface NodeResponse {
   ok: boolean
   detail: NodeDetail
@@ -189,6 +197,18 @@ export function getBoard(workspace: string, board: string, sessionId?: string): 
 
 export function getNode(workspace: string, board: string, node: string, sessionId?: string): Promise<NodeResponse> {
   return request<NodeResponse>('/node', { params: { workspace, board, node, sessionId } })
+}
+
+export function getActivity(
+  workspace: string,
+  board: string | undefined,
+  sessionId?: string,
+  limit = 30,
+): Promise<ActivityResponse> {
+  return request<ActivityResponse>('/activity', {
+    params: { workspace, board: board ?? undefined, sessionId, limit },
+    timeoutMs: 12_000,
+  })
 }
 
 export function getFiles(workspace: string): Promise<FilesResponse> {

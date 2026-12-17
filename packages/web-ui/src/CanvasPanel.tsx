@@ -5,6 +5,7 @@
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
+  type ActivityEntry,
   type BoardListing,
   type BoardSnapshot,
   type CanvasOp,
@@ -32,6 +33,7 @@ import {
 } from './ui'
 import {
   CanvasIcon,
+  IconActivity,
   IconAlert,
   IconAt,
   IconChevronDown,
@@ -48,15 +50,30 @@ import {
   IconProposals,
   IconRefresh,
   IconRedo,
+  IconSearch,
   IconTrash,
   IconUndo,
   IconUser,
+  IconX,
 } from './icons'
 import { attachStore, useCanvasStore, type Lens } from './store'
 import { computePhases } from './phases'
 import { useThemeMode } from './theme'
 import { composeLocalReferenceText } from './refs'
 import { insertIntoComposer, openSessionInHost } from './dsh'
+import { getActivity } from './api'
+import {
+  STATUS_FILTERS,
+  activityActorLabel,
+  activityNodeTarget,
+  boardProgress,
+  formatActivityTime,
+  searchBoard,
+  statusFilterMatch,
+  type SearchHit,
+  type StatusFilter,
+} from './collab'
+import type { CanvasFocusHandler } from './CanvasBoard'
 import { arrangeNodesWithElk, boundingBox } from './layout'
 import {
   CARD_DEFAULT_HEIGHT,
@@ -88,6 +105,15 @@ const LENS_OPTIONS: Array<{ id: Lens; label: string; icon: React.ReactNode; titl
   { id: 'owner', label: '负责人', icon: <IconUser size={13} />, title: '按负责人着色' },
   { id: 'review', label: '评审', icon: <IconMessage size={13} />, title: '突出评审结论、批注与告警' },
 ]
+
+const SEARCH_FIELD_LABELS: Record<SearchHit['field'], string> = {
+  title: '标题',
+  id: 'ID',
+  tag: '标签',
+  owner: '负责人',
+  summary: '摘要',
+  note: '便签',
+}
 
 interface LinkPickerState {
   pos: { x: number; y: number }
@@ -145,6 +171,17 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
   const [recoveredDismissed, setRecoveredDismissed] = useState(false)
   const themeMode = useThemeMode()
   const phaseFocusRef = useRef<((groupId: string) => void) | null>(null)
+  const focusNodeRef = useRef<CanvasFocusHandler | null>(null)
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>('all')
+  const [searchOpen, setSearchOpen] = useState(false)
+  const [searchQuery, setSearchQuery] = useState('')
+  const [searchIndex, setSearchIndex] = useState(0)
+  const searchInputRef = useRef<HTMLInputElement | null>(null)
+  const [activityOpen, setActivityOpen] = useState(false)
+  const [activityEntries, setActivityEntries] = useState<ActivityEntry[]>([])
+  const [activityLoading, setActivityLoading] = useState(false)
+  const [activityError, setActivityError] = useState<string | null>(null)
+  const activitySeqRef = useRef(0)
 
   /* ------------------------------ board list --------------------------- */
 
@@ -157,6 +194,12 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
   const activeBoard = boards.find((board) => board.id === activeBoardId) ?? null
   const renameTarget = renameBoardId ? state.boards.find((board) => board.id === renameBoardId) ?? null : null
   const phases = useMemo(() => computePhases(snap), [snap])
+  const progress = useMemo(() => boardProgress(snap), [snap])
+  const filterMatch = useMemo(() => statusFilterMatch(snap, statusFilter), [snap, statusFilter])
+  const searchHits = useMemo(
+    () => (searchOpen ? searchBoard(snap, searchQuery, { limit: 12 }) : []),
+    [searchOpen, snap, searchQuery],
+  )
   const [activePhaseId, setActivePhaseId] = useState<string | null>(null)
 
   useEffect(() => {
@@ -175,6 +218,14 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
     setBoardMenuOpen(false)
     setTopMenuOpen(false)
     setRecoveredDismissed(false)
+    setSearchOpen(false)
+    setSearchQuery('')
+    setSearchIndex(0)
+    setActivityOpen(false)
+    setActivityEntries([])
+    setActivityError(null)
+    setActivityLoading(false)
+    setStatusFilter('all')
   }, [state.activeBoardId])
 
   useEffect(() => {
@@ -423,11 +474,99 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
     [panelApi, svgEdit],
   )
 
+  /* ------------------------- search & activity feed -------------------- */
+
+  const openSearch = useCallback(() => {
+    if (!snapRef.current) return
+    setBoardMenuOpen(false)
+    setTopMenuOpen(false)
+    setActivityOpen(false)
+    setSearchOpen(true)
+    setSearchIndex(0)
+  }, [])
+
+  const selectSearchHit = useCallback((hit: SearchHit) => {
+    focusNodeRef.current?.({ kind: hit.kind, id: hit.id })
+    setSearchOpen(false)
+    setSearchQuery('')
+    setSearchIndex(0)
+  }, [])
+
+  const handleSearchKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    if (event.key === 'ArrowDown') {
+      event.preventDefault()
+      setSearchIndex((index) => Math.min(Math.max(searchHits.length - 1, 0), index + 1))
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault()
+      setSearchIndex((index) => Math.max(0, index - 1))
+    } else if (event.key === 'Enter') {
+      event.preventDefault()
+      const hit = searchHits[Math.min(searchIndex, searchHits.length - 1)] ?? searchHits[0]
+      if (hit) selectSearchHit(hit)
+    } else if (event.key === 'Escape') {
+      event.preventDefault()
+      event.stopPropagation()
+      setSearchOpen(false)
+    }
+  }
+
+  useEffect(() => {
+    if (!searchOpen) return
+    const input = searchInputRef.current
+    if (input) {
+      input.focus()
+      input.select()
+    }
+  }, [searchOpen])
+
+  const loadActivity = useCallback(async () => {
+    const workspace = state.workspaceKey
+    const board = state.activeBoardId ?? snapRef.current?.board.id
+    if (!workspace || !board) {
+      setActivityEntries([])
+      setActivityError(null)
+      return
+    }
+    const seq = ++activitySeqRef.current
+    setActivityLoading(true)
+    setActivityError(null)
+    try {
+      const response = await getActivity(workspace, board, sessionId, 30)
+      if (seq !== activitySeqRef.current) return
+      setActivityEntries(Array.isArray(response.entries) ? response.entries : [])
+    } catch (error) {
+      if (seq !== activitySeqRef.current) return
+      setActivityEntries([])
+      setActivityError(error instanceof Error ? error.message : '加载动态失败')
+    } finally {
+      if (seq === activitySeqRef.current) setActivityLoading(false)
+    }
+  }, [state.workspaceKey, state.activeBoardId, sessionId])
+
+  useEffect(() => {
+    if (activityOpen) void loadActivity()
+  }, [activityOpen, loadActivity, snap?.rev])
+
+  const locateActivity = (entry: ActivityEntry) => {
+    const target = activityNodeTarget(entry)
+    if (!target) return
+    focusNodeRef.current?.({ kind: 'node', id: target })
+    setActivityOpen(false)
+  }
+
   /* ----------------------------- keyboard ------------------------------ */
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
+        if (searchOpen) {
+          setSearchOpen(false)
+          return
+        }
+        if (activityOpen) {
+          setActivityOpen(false)
+          return
+        }
         if (hasOpenModal()) return
         if (topMenuOpen) {
           setTopMenuOpen(false)
@@ -444,10 +583,23 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
         }
         return
       }
-      if (event.defaultPrevented || isEditableTarget(event.target)) return
+      if (event.defaultPrevented) return
       const mod = event.metaKey || event.ctrlKey
-      if (!mod) return
       const key = event.key.toLowerCase()
+      if (mod && key === 'k') {
+        if (hasOpenModal()) return
+        event.preventDefault()
+        openSearch()
+        return
+      }
+      if (isEditableTarget(event.target)) return
+      if (event.key === '/' && !mod && !event.altKey) {
+        if (hasOpenModal()) return
+        event.preventDefault()
+        openSearch()
+        return
+      }
+      if (!mod) return
       if (key === 'z') {
         if (hasOpenModal()) return
         event.preventDefault()
@@ -460,12 +612,12 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [store, boardMenuId, boardMenuOpen, topMenuOpen, drawerNodeId])
+  }, [store, boardMenuId, boardMenuOpen, topMenuOpen, drawerNodeId, searchOpen, activityOpen, openSearch])
 
   /* ------------------------ board menu click-away ----------------------- */
 
   useEffect(() => {
-    if (!boardMenuId && !boardMenuOpen && !topMenuOpen) return
+    if (!boardMenuId && !boardMenuOpen && !topMenuOpen && !activityOpen && !searchOpen) return
     const onDown = (event: MouseEvent) => {
       const target = event.target as Element | null
       const closest = (selector: string): boolean =>
@@ -473,10 +625,12 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
       if (boardMenuOpen && !closest('.cc-board-menu') && !closest('.cc-board-select')) setBoardMenuOpen(false)
       if (topMenuOpen && !closest('.cc-topbar-menu') && !closest('.cc-top-more')) setTopMenuOpen(false)
       if (boardMenuId && !closest('.cc-board-option-menu')) setBoardMenuId(null)
+      if (activityOpen && !closest('.cc-activity-pop') && !closest('.cc-activity-btn')) setActivityOpen(false)
+      if (searchOpen && !closest('.cc-search-pop') && !closest('.cc-search-btn')) setSearchOpen(false)
     }
     document.addEventListener('mousedown', onDown, true)
     return () => document.removeEventListener('mousedown', onDown, true)
-  }, [boardMenuId, boardMenuOpen, topMenuOpen])
+  }, [boardMenuId, boardMenuOpen, topMenuOpen, activityOpen, searchOpen])
 
   /* ------------------------------- helpers ----------------------------- */
 
@@ -878,6 +1032,21 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
             ) : null}
           </div>
 
+          {snap ? (
+            <span
+              className="cc-top-progress"
+              title={`完成 ${progress.done}/${progress.total} · 待开始 ${progress.counts.pending} · 可执行 ${progress.counts.ready} · 进行中 ${progress.counts.running} · 待审批 ${progress.counts.waiting_review} · 阻塞 ${progress.counts.blocked} · 失败 ${progress.counts.failed}`}
+              aria-label={`画板进度：完成 ${progress.done} / ${progress.total}`}
+            >
+              <span className="cc-top-progress-track" aria-hidden="true">
+                <span className="cc-top-progress-bar" style={{ width: `${progress.percent}%` }} />
+              </span>
+              <span className="cc-top-progress-text">
+                {progress.done}/{progress.total}
+              </span>
+            </span>
+          ) : null}
+
           {phases.length > 0 ? (
             <nav className="cc-phase-strip" aria-label="阶段快速跳转">
               {phases.map((phase) => (
@@ -904,6 +1073,25 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
               ))}
             </nav>
           ) : null}
+
+          <div className="cc-top-filters" role="group" aria-label="状态与告警筛选">
+            {STATUS_FILTERS.map((filter) => {
+              const active = statusFilter === filter.id
+              return (
+                <button
+                  key={filter.id}
+                  type="button"
+                  className={cn('cc-top-filter', `cc-filter-tone-${filter.id}`, active && 'cc-top-filter-active')}
+                  aria-pressed={active}
+                  disabled={!snap}
+                  title={filter.title}
+                  onClick={() => setStatusFilter(filter.id)}
+                >
+                  {filter.label}
+                </button>
+              )
+            })}
+          </div>
         </div>
 
         <div className="cc-topbar-right">
@@ -935,6 +1123,40 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
               </button>
             ))}
           </div>
+
+          <button
+            type="button"
+            className={cn('cc-top-btn cc-top-icon', 'cc-search-btn', searchOpen && 'cc-top-btn-on')}
+            disabled={!snap}
+            aria-label="快速定位节点或便签"
+            aria-haspopup="dialog"
+            aria-expanded={searchOpen}
+            title="快速定位（Ctrl/⌘ K 或 /）"
+            onClick={() => {
+              if (searchOpen) setSearchOpen(false)
+              else openSearch()
+            }}
+          >
+            <IconSearch size={15} />
+          </button>
+          <button
+            type="button"
+            className={cn('cc-top-btn', 'cc-activity-btn', activityOpen && 'cc-top-btn-on')}
+            disabled={!snap}
+            aria-label="查看协作动态"
+            aria-haspopup="dialog"
+            aria-expanded={activityOpen}
+            title="最近的变更与批注（点击定位节点）"
+            onClick={() => {
+              setBoardMenuOpen(false)
+              setTopMenuOpen(false)
+              setSearchOpen(false)
+              setActivityOpen((open) => !open)
+            }}
+          >
+            <IconActivity size={15} />
+            <span className="cc-top-label">动态</span>
+          </button>
 
           <span className="cc-top-sep" />
           <button
@@ -1037,6 +1259,135 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
         </div>
       </header>
 
+      {searchOpen ? (
+        <div className="cc-search-pop" role="dialog" aria-label="快速定位面板" onMouseDown={(event) => event.stopPropagation()}>
+          <div className="cc-search-box">
+            <IconSearch size={14} className="cc-search-icon" />
+            <input
+              ref={searchInputRef}
+              className="cc-search-input"
+              type="search"
+              value={searchQuery}
+              placeholder="搜索节点标题、标签、ID、负责人或便签正文…"
+              aria-label="快速定位搜索"
+              autoComplete="off"
+              spellCheck={false}
+              onChange={(event) => {
+                setSearchQuery(event.target.value)
+                setSearchIndex(0)
+              }}
+              onKeyDown={handleSearchKeyDown}
+            />
+            {searchQuery ? (
+              <button
+                type="button"
+                className="cc-search-clear"
+                aria-label="清空搜索"
+                title="清空"
+                onClick={() => {
+                  setSearchQuery('')
+                  setSearchIndex(0)
+                  searchInputRef.current?.focus()
+                }}
+              >
+                <IconX size={12} />
+              </button>
+            ) : null}
+            <kbd className="cc-search-kbd">Esc</kbd>
+          </div>
+          <div className="cc-search-results" role="listbox" aria-label="定位结果">
+            {searchQuery.trim() === '' ? (
+              <div className="cc-search-state">
+                输入关键词并回车，平滑居中并短暂高亮目标；支持标题、标签、ID、负责人、摘要与便签正文（模糊匹配）。
+              </div>
+            ) : searchHits.length === 0 ? (
+              <div className="cc-search-state">没有匹配的节点或便签</div>
+            ) : (
+              searchHits.map((hit, index) => (
+                <button
+                  key={`${hit.kind}-${hit.id}`}
+                  type="button"
+                  role="option"
+                  aria-selected={index === searchIndex}
+                  className={cn('cc-search-hit', index === searchIndex && 'cc-search-hit-active')}
+                  onMouseEnter={() => setSearchIndex(index)}
+                  onClick={() => selectSearchHit(hit)}
+                >
+                  <span className={cn('cc-search-hit-kind', hit.kind === 'sticky' && 'cc-search-hit-kind-sticky')}>
+                    {hit.kind === 'sticky' ? '便签' : '节点'}
+                  </span>
+                  <span className="cc-search-hit-main">
+                    <span className="cc-search-hit-title">{hit.title}</span>
+                    {hit.snippet ? <span className="cc-search-hit-snippet">{hit.snippet}</span> : null}
+                  </span>
+                  <span className="cc-search-hit-field">{SEARCH_FIELD_LABELS[hit.field] ?? hit.field}</span>
+                </button>
+              ))
+            )}
+          </div>
+        </div>
+      ) : null}
+
+      {activityOpen ? (
+        <div className="cc-activity-pop" role="dialog" aria-label="协作动态" onMouseDown={(event) => event.stopPropagation()}>
+          <div className="cc-activity-head">
+            <span className="cc-activity-title">
+              <IconActivity size={13} />
+              最近动态
+            </span>
+            <button
+              type="button"
+              className="cc-activity-close"
+              aria-label="关闭动态"
+              title="关闭"
+              onClick={() => setActivityOpen(false)}
+            >
+              <IconX size={12} />
+            </button>
+          </div>
+          <div className="cc-activity-list">
+            {activityLoading && activityEntries.length === 0 ? (
+              <div className="cc-activity-state">
+                <Spinner size={13} />
+                <span>正在载入动态…</span>
+              </div>
+            ) : activityError ? (
+              <div className="cc-activity-state cc-activity-error" role="alert">
+                {activityError}
+              </div>
+            ) : activityEntries.length === 0 ? (
+              <div className="cc-activity-state">还没有协作变更或批注</div>
+            ) : (
+              activityEntries.map((entry) => {
+                const target = activityNodeTarget(entry)
+                return (
+                  <button
+                    key={entry.id}
+                    type="button"
+                    className={cn(
+                      'cc-activity-item',
+                      entry.kind === 'note' && 'cc-activity-note',
+                      entry.source === 'automation' && 'cc-activity-automation',
+                      !target && 'cc-activity-static',
+                    )}
+                    title={target ? '点击定位到对应节点' : '画板级变更'}
+                    onClick={() => locateActivity(entry)}
+                  >
+                    <span className="cc-activity-meta">
+                      <span className="cc-activity-actor">
+                        {entry.actor.session_title || activityActorLabel(entry.actor, state.sessions)}
+                      </span>
+                      <span className="cc-activity-time">{formatActivityTime(entry.ts)}</span>
+                    </span>
+                    <span className="cc-activity-summary">{entry.summary}</span>
+                  </button>
+                )
+              })
+            )}
+          </div>
+        </div>
+      ) : null}
+
       {banners.length > 0 ? <div className="cc-banners">{banners}</div> : null}
 
       {snap ? (
@@ -1058,6 +1409,8 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
                 ghostPreview={ghostPreview}
                 overlayOpen={Boolean(drawerNodeId || proposalsOpen || previewSheet)}
                 phaseFocusRef={phaseFocusRef}
+                focusNodeRef={focusNodeRef}
+                filterMatch={filterMatch}
               />
             </React.Suspense>
           </ErrorBoundary>

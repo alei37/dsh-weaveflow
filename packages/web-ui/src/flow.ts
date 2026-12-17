@@ -19,6 +19,7 @@ import type {
 import type { Lens } from './store'
 import { ownerColor, ownerLabel } from './util'
 import { planEdgeRoute, type PortSide, type RoutingRect } from './routing'
+import { isNodeActiveRunning } from './collab'
 
 export const NODE_PREFIX = 'n:'
 export const GROUP_PREFIX = 'g:'
@@ -75,6 +76,10 @@ export interface FlowActions {
   setEdgeType(edgeId: string, type: 'normal' | 'conditional' | 'loop_back'): void
   deleteEdge(edgeId: string): void
   openSvgEditor?(nodeId: string, outputId: string, path: string): void
+  /** Inline status switch from the card status pill popover. */
+  quickSetStatus(nodeId: string, status: NodeStatus): void
+  /** Gate quick actions from card corner or status popover. */
+  quickGateDecision(nodeId: string, decision: 'approve' | 'reject'): void
   beginInteraction(): void
   endInteraction(): void
 }
@@ -91,6 +96,10 @@ export interface CardNodeData extends Record<string, unknown> {
   ownerColor: string
   ownerLabel: string
   workspaceKey: string
+  /** True for status running or nodes owned by a running session. */
+  running: boolean
+  /** Count of board alerts attached to this node (not dismissed). */
+  alertCount: number
   actions: FlowActions
 }
 
@@ -144,6 +153,8 @@ export interface EdgeNodeData extends Record<string, unknown> {
   loopSide?: 'top' | 'bottom' | null
   /** Absolute flow Y of the loop-back lane (absent on non-loop edges). */
   loopLaneY?: number | null
+  /** Incoming edge to an actively running node (animated flow dash in UI). */
+  running?: boolean
   actions?: FlowActions
 }
 
@@ -153,6 +164,12 @@ export interface BuildFlowOptions {
   actions: FlowActions
   selectedNodeIds?: Set<string>
   selectedEdgeIds?: Set<string>
+  /** Sessions currently running (for active-node breathing visuals). */
+  runningSessionIds?: ReadonlySet<string>
+  /** Node ids to flash briefly (SSE updates / quick locate). */
+  pulseNodeIds?: ReadonlySet<string>
+  /** Active status/alert filter result; non-matching cards/edges get dimmed. */
+  filter?: { active: boolean; nodeIds: ReadonlySet<string>; edgeIds: ReadonlySet<string> } | null
 }
 
 export interface FlowElements {
@@ -255,6 +272,14 @@ export function buildFlowElements(snapshot: BoardSnapshot, options: BuildFlowOpt
     }
   }
 
+  const alertCountByNode = new Map<string, number>()
+  for (const alert of snapshot.alerts ?? []) {
+    if (alert && alert.node_id) alertCountByNode.set(alert.node_id, (alertCountByNode.get(alert.node_id) ?? 0) + 1)
+  }
+  const pulseIds = options.pulseNodeIds
+  const runningSessionIds = options.runningSessionIds
+  const filter = options.filter ?? null
+
   const nodes: Node[] = []
 
   // 1. Groups first: React Flow requires parents before children.
@@ -308,6 +333,7 @@ export function buildFlowElements(snapshot: BoardSnapshot, options: BuildFlowOpt
     const absX = ln?.x ?? 0
     const absY = ln?.y ?? 0
     rectByNodeId.set(g.id, { x: absX, y: absY, width, height })
+    const running = isNodeActiveRunning(s, runningSessionIds)
     const data: CardNodeData = {
       kind: 'card',
       nodeId: g.id,
@@ -320,9 +346,15 @@ export function buildFlowElements(snapshot: BoardSnapshot, options: BuildFlowOpt
       ownerColor: ownerColor(s.owner_session, s.owner_role),
       ownerLabel: ownerLabel(s.owner_session, s.owner_role),
       workspaceKey: snapshot.workspaceKey ?? '',
+      running,
+      alertCount: alertCountByNode.get(g.id) ?? 0,
       actions,
     }
     const rfId = cardRfId(g.id)
+    const cardClasses = ['cc-rf-card-node']
+    if (pulseIds?.has(g.id)) cardClasses.push('cc-node-pulse')
+    if (filter?.active && !filter.nodeIds.has(g.id)) cardClasses.push('cc-node-dimmed')
+    if (running) cardClasses.push('cc-node-running')
     const base: Node = {
       id: rfId,
       type: 'card',
@@ -338,7 +370,7 @@ export function buildFlowElements(snapshot: BoardSnapshot, options: BuildFlowOpt
       selected: selectedNodeIds.has(rfId),
       hidden: collapsed,
       zIndex: group ? 1 : 0,
-      className: 'cc-rf-card-node',
+      className: cardClasses.join(' '),
     }
     if (group) {
       base.parentId = groupRfId(group.id)
@@ -360,6 +392,9 @@ export function buildFlowElements(snapshot: BoardSnapshot, options: BuildFlowOpt
       actions,
     }
     const rfId = stickyRfId(note.id)
+    const stickyClasses = ['cc-rf-sticky-node']
+    if (pulseIds?.has(note.id)) stickyClasses.push('cc-node-pulse')
+    if (filter?.active) stickyClasses.push('cc-node-dimmed')
     nodes.push({
       id: rfId,
       type: 'sticky',
@@ -374,7 +409,7 @@ export function buildFlowElements(snapshot: BoardSnapshot, options: BuildFlowOpt
       deletable: false,
       selected: selectedNodeIds.has(rfId),
       zIndex: 2,
-      className: 'cc-rf-sticky-node',
+      className: stickyClasses.join(' '),
     })
   }
 
@@ -414,6 +449,7 @@ export function buildFlowElements(snapshot: BoardSnapshot, options: BuildFlowOpt
       loopSide = plan.loopSide
       loopLaneY = plan.loopLaneY
     }
+    const edgeRunning = Boolean(toSummary && isNodeActiveRunning(toSummary, runningSessionIds))
     const data: EdgeNodeData = {
       kind: 'edge',
       edgeId: e.id,
@@ -427,7 +463,12 @@ export function buildFlowElements(snapshot: BoardSnapshot, options: BuildFlowOpt
       actions,
       ...(loopSide !== null ? { loopSide } : {}),
       ...(loopLaneY !== null ? { loopLaneY } : {}),
+      ...(edgeRunning ? { running: true } : {}),
     }
+    const edgeClasses: string[] = []
+    if (broken) edgeClasses.push('cc-edge-broken')
+    if (edgeRunning) edgeClasses.push('cc-edge-running')
+    if (filter?.active && !filter.edgeIds.has(e.id)) edgeClasses.push('cc-edge-dimmed')
     edges.push({
       id: rfId,
       type: 'canvas',
@@ -441,7 +482,7 @@ export function buildFlowElements(snapshot: BoardSnapshot, options: BuildFlowOpt
       deletable: false,
       selected: selectedEdgeIds.has(rfId),
       zIndex: 0,
-      className: broken ? 'cc-edge-broken' : undefined,
+      className: edgeClasses.length > 0 ? edgeClasses.join(' ') : undefined,
     })
   }
 

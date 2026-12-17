@@ -25,6 +25,7 @@ import { IconAlert, IconAt, IconJump, IconSend, IconX } from './icons'
 import { shortId } from './ids'
 import { cn, copyText } from './util'
 import type { CanvasStore } from './store'
+import { ASSIGN_PRESETS, DEFAULT_ASSIGN_INSTRUCTION, applyInstructionPreset } from './collab'
 import type { ToastKind } from './toast'
 
 export interface AssignPopoverProps {
@@ -41,7 +42,7 @@ export interface AssignPopoverProps {
   onAssigned?: (result: AssignResult) => void
 }
 
-const DEFAULT_INSTRUCTION = '请根据引用内容完成修改，并同步更新节点的状态与摘要。'
+const DEFAULT_INSTRUCTION = DEFAULT_ASSIGN_INSTRUCTION
 
 function sessionName(session: SessionInfo): string {
   return session.displayTitle || session.title || `会话 ${shortId(session.sessionId)}`
@@ -195,6 +196,20 @@ export function AssignPopover(props: AssignPopoverProps) {
           <label className="cc-field-label" htmlFor="cc-assign-instruction">
             指令
           </label>
+          <div className="cc-preset-row" role="group" aria-label="快捷指令预设">
+            <span className="cc-preset-label">快捷</span>
+            {ASSIGN_PRESETS.map((preset) => (
+              <button
+                key={preset.id}
+                type="button"
+                className="cc-preset-chip"
+                title={preset.text}
+                onClick={() => setInstruction((current) => applyInstructionPreset(current, preset.text))}
+              >
+                {preset.label}
+              </button>
+            ))}
+          </div>
           <textarea
             id="cc-assign-instruction"
             className="cc-input cc-textarea cc-assign-textarea"

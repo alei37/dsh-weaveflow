@@ -29,13 +29,15 @@ import {
   type OnSelectionChangeParams,
   type Viewport,
 } from '@xyflow/react'
-import type {
-  BoardSnapshot,
-  CanvasOp,
-  GroupLayout,
-  NodeSummary,
-  Preview,
-  ReferenceSpec,
+import {
+  statusLabel,
+  type BoardSnapshot,
+  type CanvasOp,
+  type GroupLayout,
+  type NodeStatus,
+  type NodeSummary,
+  type Preview,
+  type ReferenceSpec,
 } from '@dsh-weaveflow/core/protocol'
 import {
   buildFlowElements,
@@ -106,6 +108,7 @@ import {
 import { Spinner, hasOpenModal } from './ui'
 import { randomId } from './ids'
 import { cn, isEditableTarget } from './util'
+import type { FilterMatch } from './collab'
 import type { CanvasPanelApi } from './types'
 import type { CanvasStore, CanvasStoreState } from './store'
 
@@ -119,7 +122,18 @@ export interface CanvasBoardProps {
   overlayOpen?: boolean
   /** Lets the topbar phase chips drive the canvas viewport. */
   phaseFocusRef?: React.MutableRefObject<((groupId: string) => void) | null>
+  /** Lets search / activity locate a node or sticky note (smooth center + flash). */
+  focusNodeRef?: React.MutableRefObject<CanvasFocusHandler | null>
+  /** Active status/alert filter (dim non-matching cards and edges). */
+  filterMatch?: FilterMatch | null
 }
+
+export interface CanvasFocusTarget {
+  kind: 'node' | 'sticky'
+  id: string
+}
+
+export type CanvasFocusHandler = (target: CanvasFocusTarget) => void
 
 type ToolMode = 'select' | 'pan'
 
@@ -388,7 +402,7 @@ function FloatingDock({
 
 /* ------------------------------- FlowInner ------------------------------- */
 
-function FlowInner({ store, state, panel, ghostPreview, snapshot, overlayOpen, phaseFocusRef }: FlowInnerProps) {
+function FlowInner({ store, state, panel, ghostPreview, snapshot, overlayOpen, phaseFocusRef, focusNodeRef, filterMatch }: FlowInnerProps) {
   const rf = useReactFlow()
   const theme = useThemeMode()
   const palette = CANVAS_THEME[theme]
@@ -530,6 +544,30 @@ function FlowInner({ store, state, panel, ghostPreview, snapshot, overlayOpen, p
       openSvgEditor: (nodeId, outputId, path) => {
         panel.openSvgEditor(nodeId, outputId, path)
       },
+      quickSetStatus: (nodeId, status) => {
+        const node = snapRef.current.nodes.find((item) => item.id === nodeId)
+        if (!node || node.frozen) return
+        void store.patch([{ op: 'update_node', node_id: nodeId, patch: { status } }], {
+          successToast: `状态已切换为「${statusLabel(status)}」`,
+        })
+      },
+      quickGateDecision: (nodeId, decision) => {
+        const node = snapRef.current.nodes.find((item) => item.id === nodeId)
+        if (!node || node.frozen) return
+        if (decision === 'approve') {
+          void store.patch([{ op: 'gate_decision', node_id: nodeId, decision: 'approve' }], { successToast: '审批门已通过' })
+          return
+        }
+        panel.confirm({
+          title: `驳回审批门「${node.title || nodeId}」？`,
+          message: '驳回将记录审批结论并通知相关会话。',
+          confirmLabel: '驳回',
+          danger: true,
+          run: async () => {
+            await store.patch([{ op: 'gate_decision', node_id: nodeId, decision: 'reject' }])
+          },
+        })
+      },
       beginInteraction: () => {
         interactingRef.current = true
       },
@@ -541,6 +579,81 @@ function FlowInner({ store, state, panel, ghostPreview, snapshot, overlayOpen, p
     [store, panel, flushPendingSnapshot],
   )
 
+  /* --------------------- collaboration liveness + pulse ----------------- */
+
+  const runningSessionIds = useMemo(
+    () => new Set((state.sessions ?? []).filter((session) => session.running).map((session) => session.sessionId)),
+    [state.sessions],
+  )
+  const [pulseIds, setPulseIds] = useState<Set<string>>(() => new Set())
+  const pulseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const pulseNodes = useCallback((ids: string[], durationMs = 1500) => {
+    if (ids.length === 0) return
+    if (pulseTimerRef.current) clearTimeout(pulseTimerRef.current)
+    setPulseIds(new Set(ids))
+    pulseTimerRef.current = setTimeout(() => {
+      pulseTimerRef.current = null
+      setPulseIds(new Set())
+    }, durationMs)
+  }, [])
+  useEffect(
+    () => () => {
+      if (pulseTimerRef.current) clearTimeout(pulseTimerRef.current)
+      pulseTimerRef.current = null
+    },
+    [],
+  )
+  useEffect(() => {
+    if (state.flashSeq > 0 && state.flashNodeIds.length > 0) pulseNodes(state.flashNodeIds, 1500)
+  }, [state.flashSeq, pulseNodes]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  /* ------------------------- locate & flash target ---------------------- */
+
+  const focusNodeTarget = useCallback<CanvasFocusHandler>(
+    (target) => {
+      const snap = snapRef.current
+      const wrap = wrapRef.current
+      if (!wrap) return
+      let box: { x: number; y: number; width: number; height: number } | null = null
+      if (target.kind === 'sticky') {
+        const note = (snap.layout.notes ?? []).find((item) => item.id === target.id)
+        if (note) {
+          box = {
+            x: note.x ?? 0,
+            y: note.y ?? 0,
+            width: note.width ?? STICKY_DEFAULT_WIDTH,
+            height: note.height ?? STICKY_DEFAULT_HEIGHT,
+          }
+        }
+      } else {
+        const ln = snap.layout.nodes?.[target.id]
+        if (ln) {
+          box = {
+            x: ln.x ?? 0,
+            y: ln.y ?? 0,
+            width: ln.width ?? CARD_DEFAULT_WIDTH,
+            height: ln.height ?? CARD_DEFAULT_HEIGHT,
+          }
+        }
+      }
+      if (!box) return
+      const rect = wrap.getBoundingClientRect()
+      if (rect.width < 40 || rect.height < 40) return
+      const currentZoom = Math.min(2, Math.max(0.3, rf.getZoom() || READABLE_FOCUS_ZOOM))
+      const zoom = Math.max(currentZoom, READABLE_FOCUS_ZOOM)
+      void rf.setCenter(box.x + box.width / 2, box.y + box.height / 2, { zoom, duration: 340 })
+      pulseNodes([target.id], 1500)
+    },
+    [rf, pulseNodes],
+  )
+  useEffect(() => {
+    if (!focusNodeRef) return
+    focusNodeRef.current = focusNodeTarget
+    return () => {
+      if (focusNodeRef.current === focusNodeTarget) focusNodeRef.current = null
+    }
+  }, [focusNodeRef, focusNodeTarget])
+
   /* ---------------------------- derived elements ------------------------ */
 
   const built = useMemo(
@@ -551,8 +664,13 @@ function FlowInner({ store, state, panel, ghostPreview, snapshot, overlayOpen, p
         actions,
         selectedNodeIds: selectionRef.current.nodes,
         selectedEdgeIds: selectionRef.current.edges,
+        runningSessionIds,
+        pulseNodeIds: pulseIds,
+        filter: filterMatch
+          ? { active: filterMatch.active, nodeIds: filterMatch.nodeIds, edgeIds: filterMatch.edgeIds }
+          : null,
       }),
-    [syncSnap, state.showThumbs, state.lens, actions],
+    [syncSnap, state.showThumbs, state.lens, actions, runningSessionIds, pulseIds, filterMatch],
   )
   const ghost = useMemo(() => buildGhostElements(syncSnap, ghostPreview), [syncSnap, ghostPreview])
   const builtNodes = useMemo(() => (ghost.nodes.length > 0 ? [...built.nodes, ...ghost.nodes] : built.nodes), [built, ghost])

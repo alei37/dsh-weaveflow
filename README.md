@@ -39,12 +39,16 @@
 
 - 顶部只有一条 ≤44px 的紧凑顶栏：左侧是画板切换下拉（新建 / 重命名 / 置顶 / 归档 / 删除；删除时目录移入 `.dsh-canvas/trash/`，不丢数据），旁边是阶段快速跳转胶囊（按分组聚合标签与完成数，点击聚焦对应阶段）。
 - 顶栏右侧：视角透镜（状态 / 负责人 / 评审与告警）、撤销 / 重做、待办与审批入口、更多菜单（连接状态等）。
+- **全局态势与筛选**：画板切换旁显示 `done/total` 微型进度条（悬停展示各状态计数）；筛选胶囊一键切换「全部 / 进行中 / 待审批 / 阻塞与异常 / 待处理提议」，非匹配节点、连线与便签自动淡化（0.22，悬停 0.55），匹配项保持全亮，便于在大图中锁定问题链。
+- **快速定位（`Ctrl/Cmd+K` 或 `/`）**：即时模糊搜索节点标题、ID、标签、负责人、摘要与便签正文（子串优先 + 顺序子序列 + 多词 AND），回车或点击后平滑居中并短暂高亮目标节点（约 1.5s），Esc 关闭。
+- **动态流（Activity Feed）**：顶栏「动态」浮层读取 `GET /activity`（最近 30 条 `ops.jsonl` 变更与 `notes.jsonl` 批注的合并流），区分人类 / AI 会话（显示会话标题）/ 自动化；点击条目直接定位节点并脉冲高亮。`status === 'running'` 或所属会话运行中的节点显示呼吸状态点与流动虚线边；SSE 收到外部更新时对应节点短暂脉冲描边。
 - 大画板可读优先：没有保存视口时，若整图适配后字号过小（fit zoom < 0.68），默认以约 86% 比例锚定左上角打开；`F` 或底部工具坞的「适应」回到全图；缩放到 < 56% 时自动进入远景 LOD（卡片简化为标题 + 状态色/色条），全图不再是一墙看不清的小字。
 - 画板创建（空白 / 演示流水线 / 链接工作区已有 `.md` 文件）、置顶、归档、删除都在画板下拉中完成；支持多画板并行与 `board_link` 子画板进度展示。
 
 ### 2.2 节点、连线与画布操作
 
 - **节点卡片（去臃肿）**：默认视图只保留类型图标、最多 2 行的清晰标题（卡片宽 280px，防孤字排版）、极简状态胶囊与可选封面缩略图；负责人、审批方式、冻结、待确认提议、批注数、标签、源文件等次要信息收进悬停轻提示与选中工具条，降低视觉噪音。低于 ~56% 缩放自动进入远景 LOD（只留标题与状态色）。
+- **原地微操与协作信号**：点击卡片状态胶囊弹出 7 状态切换面板（`pending/ready/running/waiting_review/blocked/done/failed`，即时落盘并进入撤销历史）；冻结节点全部选项禁用并显示冻结原因。`waiting_review` 审批门在卡片右下显示「通过 / 驳回」快捷按钮。负责人（角色缩写或会话缩写点）、产出物数量、未忽略告警数在卡片底部以低噪音微徽章呈现（≥56% 缩放可见，远景 LOD 自动隐藏）。
 - **便签**：柔和的暖黄 / 薄荷 / 浅粉 / 浅蓝实色底、微投影与清晰文字对比度；双击便签正文原地编辑。
 - **悬浮工具坞（底部居中）**：选择(V) / 抓手(H) / 新建节点(N) / 新建分组(G) / 新建便签(S) / 一键整理 / 缩放 −、百分比、+ / 适应 / 小地图开关 / 帮助(?)。常驻底部文字提示条已移除；点击 `?` 打开帮助浮层，不再遮挡节点。
 - **平移与缩放**：默认「选择」模式下左键拖空白为框选（Shift 加选）；「抓手」模式或按住 `Space` 临时左键拖拽平移（鼠标中键也可平移）；滚轮缩放；`F` 适应视图。
@@ -78,6 +82,7 @@
 
 在抽屉或工具条点「让 AI 改」打开分配面板：选择目标会话（当前会话或同工作区其他会话）、填写修改指令、选择写入模式（**直接写入** / **先预览再写入**）、调整允许能力，然后：
 
+- **快捷指令预设**：分配面板指令框上方提供 4 个芯片——「执行并回填 / 质检评审 / 拆分子步骤 / 诊断阻塞」；点击默认指令或空指令时替换，非空自定义指令时追加（段落分隔），可连续点击组合。
 - **发送到会话**：Host 通过 `sessionController.prompt` 把带 Ticket 的任务消息发进目标会话，Agent 用 `canvas_patch(ticket_id=...)` 修改；
 - **仅插入到当前输入框**：生成消息文本插入当前会话输入框（或复制到剪贴板兜底）；
 - **插入到当前对话**：把引用文本/摘要插入当前会话 composer，由人类继续编辑；
@@ -297,9 +302,11 @@ roles:
 | 工具 | 用途 | 关键参数 |
 |---|---|---|
 | `canvas_list_boards` | 列出工作区画板（进度、是否暂停、默认画板）及当前会话在各画板的角色/能力 | 无 |
-| `canvas_read` | 分层读取：`summary`（拓扑+节点摘要）、`subgraph`（节点邻域）、`node_detail`（正文/front matter/批注/产出元数据）、`layout`（坐标/分组）、`proposals`（待审提议与预览） | `view`（必填）、`board_id`、`node_id`、`depth` |
-| `canvas_patch` | 声明式修改（节点/正文/边/布局/状态/产出/审批门）。返回 `PatchResult`，含 `error` / `out_of_scope` / `ticket` / `effects` | `ops`（必填）、`board_id`、`base_rev`、`ticket_id` |
-| `canvas_propose` | 提交待人类审批的提议（任意只读会话可用） | `reason`、`ops`（必填）、`board_id`、`requested_scope`、`base_rev` |
+| `canvas_read` | 分层读取：`briefing`（态势简报：进度、可执行 ready 节点及 owner_session、阻塞/失败原因、待审批门、待处理提议/预览计数、最近 10 条动态）、`summary`（拓扑+节点摘要+分组完成度+便签正文）、`subgraph`（节点邻域）、`node_detail`（正文/front matter/批注/产出元数据）、`layout`（坐标/分组/便签）、`proposals`（待审提议与预览） | `view`（必填）、`board_id`、`node_id`、`depth` |
+| `canvas_create_board` | 创建项目工作流画板：`template=pipeline` 或直接传 `groups / nodes / edges` 一次建板并默认分组复合排版；工作区尚无画板时任何会话可直接创建，已有画板时需 `topology.write`（否则提示改用 `canvas_propose` 或请人类创建） | `title`、`id`、`template`、`groups`、`nodes`、`edges`、`auto_layout` |
+| `canvas_patch` | 声明式修改（节点/正文/边/布局/状态/产出/审批门）。`ops` 用 `oneOf` 描述 12 种高频操作精确字段，结构不合法返回 `INVALID_OP` 与 `op_index / expected_fields / field_hints`；支持 `auto_layout=true` 在同一提交内自动排版（带 `ticket_id` 时不可用）。返回 `PatchResult` | `ops`（必填）、`board_id`、`base_rev`、`ticket_id`、`auto_layout` |
+| `canvas_auto_layout` | 对整板执行分组复合 ELK 排版（组内布局 → 分组包围盒 → 组间排列），返回 `PatchResult` 与 `layout_check`（重叠/越界/交叉边/悬空边） | `board_id`、`direction`（RIGHT/DOWN）、`base_rev` |
+| `canvas_propose` | 提交待人类审批的提议（任意只读会话可用）；同样校验 `ops` 结构与字段提示 | `reason`、`ops`（必填）、`board_id`、`requested_scope`、`base_rev` |
 | `canvas_note_append` | 追加侧车批注/评审结论（`review.write` 权限用于 review/qc 或带 verdict） | `node_id`、`text`（必填）、`board_id`、`kind`、`verdict`、`data` |
 | `canvas_layout_check` | 纯计算几何体检：重叠节点对、越出分组、交叉边、悬空边、建议坐标 | `board_id`、`include_suggestions` |
 
@@ -311,13 +318,16 @@ roles:
 - **布局**：`set_node_layout`、`set_layout`（节点/分组/便签/视口批量）、`add_group`、`update_group`、`remove_group`、`add_sticky`、`update_sticky`、`remove_sticky`、`set_frozen`
 - **内容**：`attach_artifact`、`detach_artifact`、`pin_artifact`、`append_directive`、`gate_decision`
 
-`ops` 串行应用、整体校验；任一操作失败则整批不落盘。权限不足、冻结、恶意路径、行号越界等都会返回明确错误码（见 §7）。
+`ops` 串行应用、整体校验；任一操作失败则整批不落盘。权限不足、冻结、恶意路径、行号越界等都会返回明确错误码（见 §7）。`set_frozen` 为人类专用，已从 Agent 工具 schema 中移除，Agent 传入会收到明确禁止提示；`canvas_patch` / `canvas_propose` 的 `ops` 共享同一套 `oneOf` 字段描述与 `INVALID_OP` 自纠提示。
+
+标准协作闭环：`canvas_list_boards` → `canvas_read(view="briefing" | "summary")` 看态势/拓扑 → 改动前 `node_detail` 读目标 → `canvas_patch` 更新状态/摘要/产出（或 `canvas_note_append` 追加评审结论）→ 批量结构改动后可 `canvas_auto_layout` 整理 → `canvas_layout_check` 复核；无权改动结构时用 `canvas_propose` 提交待审提议；工作区尚无画板用 `canvas_create_board` 起步。
 
 ### 4.2 权限映射（摘要）
 
 | 操作 | 能力 | 说明 |
 |---|---|---|
-| `add_node` / `remove_node` / 边操作 / `set_board_title` / `set_automation` / `relink_source` | `topology.write` | 结构变更 |
+| `add_node` / `remove_node` / 边操作 / `set_board_title` / `set_automation` / `relink_source` / `canvas_create_board` | `topology.write` | 结构变更（工作区尚无画板时建板免授权；已有画板时需 `topology.write`） |
+| `canvas_auto_layout` / `canvas_patch(auto_layout=true)` | `layout.write` | 自动排版整板；带 Ticket 时不可用 |
 | 正文、标题、摘要、标签、负责人、产出挂载/置顶/移除、指令 | `content.write` | 节点内容 |
 | `status` 更新 | `runtime.write` 或 `runtime.report` | `runtime.report` 只对 `owner:self` 节点生效 |
 | 布局、分组、便签 | `layout.write` | 含移动、缩放、折叠 |
@@ -371,7 +381,7 @@ Ticket 票据状态码：`TICKET_INVALID` / `TICKET_EXPIRED` / `TICKET_USED` / `
 | `PREVIEW_CONFLICT` | 预览接受前画板/文件已变化 |
 | `PROPOSAL_NOT_FOUND` / `PROPOSAL_NOT_PENDING` | 提议不存在或已处理 |
 | `NODE_NOT_FOUND` / `EDGE_NOT_FOUND` / `GROUP_NOT_FOUND` / `ARTIFACT_NOT_FOUND` | 目标不存在 |
-| `INVALID_REQUEST` / `INVALID_OP` / `INVALID_PATH` | 参数/操作/路径非法 |
+| `INVALID_REQUEST` / `INVALID_OP` / `INVALID_OPS` / `INVALID_PATH` | 参数/操作/路径非法；`INVALID_OP` 的 `error.details` 含 `op_index / expected_fields / field_hints` 供 Agent 自纠 |
 | `BOARD_NOT_FOUND` / `BOARD_EXISTS` | 画板不存在/已存在 |
 | `IO_ERROR` | 磁盘写入失败（原子写回滚，内存状态不丢） |
 
@@ -430,6 +440,7 @@ dsh plugin --profile web add link:$(pwd)
 
 - **路径/资产代理**：`GET /api/plugins/dsh-weaveflow/asset?workspace=<key>&path=<rel>&t=<mtime>` 只接受已知工作区，`realpath` 后必须位于工作区内（或配置的只读根）；拒绝 `..`、绝对路径、符号链接逃逸；扩展名白名单 `png/jpg/jpeg/webp/gif/svg`；SVG 额外返回 `Content-Security-Policy: sandbox` 与 `X-Content-Type-Options: nosniff`；不返回目录或非图片文件。所有修改类路径同样做工作区内校验，内部文件（`.dsh-canvas/`）不能通过 `ops` 写入。
 - **SVG 工作台读写**：`GET/POST /api/plugins/dsh-weaveflow/asset/svg` 仅接受工作区真实根内的相对 `.svg` 路径（拒绝绝对路径、`..`、反斜杠、符号链接逃逸与工作区外只读素材根）；POST 在写盘前做内容校验（基本 XML 良构、单一 `<svg>` 根、禁止 `<script>`、内联 `on*` 事件属性、`javascript:` 链接、`<!ENTITY>` 实体声明，上限 3 MiB），校验失败返回 `SVG_INVALID` 且不落盘。`expected_hash` 不匹配返回 `409 SVG_CONFLICT`（附当前 hash/size/mtime），不覆盖也不备份；有 hash 校验的旧文件先快照到 `.dsh-canvas/trash/svg-backups/` 再以同目录临时文件 + fsync + rename 原子写回；写回后广播 SSE `invalidate` 并刷新节点产出 `mtime`。
+- **动态流读取**：`GET /activity?workspace=&board=&sessionId=&limit=` 只读，复用工作区解析与权限校验，合并 `ops.jsonl` 与 `notes.jsonl` 的最新摘要（仅节点 id/标题/变更摘要/actor/ts，不返回 `before/after` 文件内容或完整正文），limit 默认 30、限制 1..100；仅富化同一工作区内会话的标题。
 - **CSRF**：JSON POST 校验 `Content-Type: application/json`，并比对 `Origin`/`Referer` 与请求 Host；同源 SSE/fetch 使用浏览器 Cookie 认证。
 - **原子写与并发**：每工作区串行写队列 + 文件级原子写（tmp + fsync + rename）＋ `base_rev` CAS；`ops.jsonl` 记录前后快照支持撤销/重做。
 - **Markdown 无损**：front matter 按键替换、正文整段替换/按行替换、图块只替换 `canvas:graph` 区块；`ops` 不写未知文件。
@@ -459,7 +470,7 @@ dsh plugin --profile web add link:$(pwd)
 ```bash
 pnpm test:core             # 核心纯模块测试（md-codec、schema、permissions、tickets、layout、layout-check、store）
 pnpm test:integration      # Host 路由/工具/监听器/资产与 SVG 接口的假 ctx 集成测试
-pnpm test                  # 全部 vitest（当前 19 个文件 / 372 个测试）
+pnpm test                  # 全部 vitest（当前 25 个文件 / 473 个测试）
 pnpm exec tsc -p tsconfig.json --noEmit   # TypeScript 类型检查
 pnpm build                 # scripts/build.mjs：打包 Host ESM 与 Client bundle
 node scripts/build-styles.mjs # 由 app.css + XYFlow 基础样式生成 packages/web-ui/src/styles.ts
