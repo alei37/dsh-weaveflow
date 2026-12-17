@@ -23,6 +23,7 @@ import {
 import { AssignPopover } from './AssignPopover'
 import { ProposalsPanel, PreviewReview } from './ProposalsPanel'
 import { CreateBoardModal, RenameBoardModal, FilePickerModal, type PickedFile } from './Modals'
+import { CollabSettingsModal } from './CollabSettingsModal'
 import {
   ConfirmDialog,
   EmptyState,
@@ -55,6 +56,7 @@ import {
   IconRefresh,
   IconRedo,
   IconSearch,
+  IconSettings,
   IconTrash,
   IconUndo,
   IconUser,
@@ -173,6 +175,7 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
   const [boardMenuId, setBoardMenuId] = useState<string | null>(null)
   const [boardMenuOpen, setBoardMenuOpen] = useState(false)
   const [topMenuOpen, setTopMenuOpen] = useState(false)
+  const [settingsOpen, setSettingsOpen] = useState(false)
   const [recoveredDismissed, setRecoveredDismissed] = useState(false)
   const themeMode = useThemeMode()
   const phaseFocusRef = useRef<((groupId: string) => void) | null>(null)
@@ -226,6 +229,7 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
     setBoardMenuId(null)
     setBoardMenuOpen(false)
     setTopMenuOpen(false)
+    setSettingsOpen(false)
     setRecoveredDismissed(false)
     setSearchOpen(false)
     setSearchQuery('')
@@ -1403,6 +1407,24 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
                   <IconRefresh size={15} />
                   刷新画板与工作区
                 </button>
+                {snap ? (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="cc-context-item"
+                    onClick={() => {
+                      setTopMenuOpen(false)
+                      setBoardMenuOpen(false)
+                      setSearchOpen(false)
+                      setActivityOpen(false)
+                      setFilterMenuOpen(false)
+                      setSettingsOpen(true)
+                    }}
+                  >
+                    <IconSettings size={15} />
+                    协作设置 · 权限与自动化
+                  </button>
+                ) : null}
                 <div className="cc-context-sep" />
                 <div className="cc-topbar-status">
                   <span className={cn('cc-connection-dot', `cc-conn-${state.connection}`)} aria-hidden="true" />
@@ -1694,6 +1716,16 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
             void store.refreshSnapshot()
           }}
           onSendToAi={sendSvgToAi}
+        />
+      ) : null}
+
+      {settingsOpen && snap ? (
+        <CollabSettingsModal
+          store={store}
+          snapshot={snap}
+          sessionId={sessionId}
+          workspaceKey={state.workspaceKey ?? snap.workspaceKey}
+          onClose={() => setSettingsOpen(false)}
         />
       ) : null}
 

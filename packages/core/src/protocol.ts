@@ -14,6 +14,7 @@ export const EVENTS_PATH = `${API_PREFIX}/events`;
 
 export const CANVAS_DIR = '.dsh-canvas';
 export const DEFAULT_BOARDS_DIR = 'workflows';
+export const BRIEFING_REL = '.dsh-canvas/BRIEFING.md';
 export const GRAPH_START = '<!-- canvas:graph:start -->';
 export const GRAPH_END = '<!-- canvas:graph:end -->';
 export const DIRECTIVES_START = '<!-- canvas:directives:start -->';
@@ -92,6 +93,8 @@ export interface AutomationRule {
   /** Simple status expression such as `status == 'failed'` or `status == 'done'`. */
   on: string;
   notify: string[];
+  /** `false` pauses this rule; `true`/undefined keeps it active. */
+  enabled?: boolean;
 }
 
 export interface AutomationConfig {
@@ -136,6 +139,8 @@ export interface NodeFrontmatter {
   owner_role?: string | null;
   tags?: string[];
   summary?: string;
+  blocker_reason?: string | null;
+  next_action?: string | null;
   outputs?: ArtifactInput[];
   [key: string]: unknown;
 }
@@ -168,6 +173,8 @@ export interface ParsedNode {
   title: string;
   status: NodeStatus;
   summary: string;
+  blocker_reason: string | null;
+  next_action: string | null;
   tags: string[];
   owner_session: string | null;
   owner_role: string | null;
@@ -186,6 +193,10 @@ export interface NodeSummary {
   tags: string[];
   owner_session: string | null;
   owner_role: string | null;
+  /** Structured handoff: why the node is blocked, or null when absent. */
+  blocker_reason?: string | null;
+  /** Structured handoff: the concrete next step, or null when absent. */
+  next_action?: string | null;
   gate_mode?: string;
   source: string;
   source_exists: boolean;
@@ -542,6 +553,8 @@ export type CanvasOp =
         tags?: string[];
         owner_session?: string | null;
         owner_role?: string | null;
+        blocker_reason?: string | null;
+        next_action?: string | null;
         gate_mode?: string;
         target_board?: string;
         body?: string;
@@ -559,6 +572,8 @@ export type CanvasOp =
         tags?: string[];
         owner_session?: string | null;
         owner_role?: string | null;
+        blocker_reason?: string | null;
+        next_action?: string | null;
         gate_mode?: string;
         target_board?: string;
         kind?: NodeKind;
@@ -744,6 +759,8 @@ export interface BoardCreateSpecNode {
   tags?: string[];
   owner_session?: string | null;
   owner_role?: string | null;
+  blocker_reason?: string | null;
+  next_action?: string | null;
   gate_mode?: string;
   target_board?: string;
   body?: string;

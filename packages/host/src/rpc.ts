@@ -2,9 +2,16 @@
  * rpc.ts — Host HTTP API under `API_PREFIX` (`/api/plugins/dsh-weaveflow`).
  *
  * One prefix route (`auth: 'required'`) handles:
- *   GET  /context /board /node /files /sessions /activity /asset /asset/svg /events(SSE)
+ *   GET  /context /board /node /files /sessions /activity /acl /asset /asset/svg /events(SSE)
  *   POST /patch /board /undo /proposal/decide /preview/decide /note
  *        /assign /ticket/revoke /alert /acl /asset/svg
+ *
+ * `/acl`:
+ *   GET  returns the board ACL, role definitions, session list plus the
+ *        requesting session's roles/capabilities (`board`/`board_id`, `sessionId`).
+ *   POST keeps the legacy full-object path (`body.acl`) and adds action-based
+ *        edits: `action: 'set_mode' | 'grant_session' | 'revoke_session' |
+ *        'clear_auto_grants'` (board_id required; optional actor `sessionId`).
  *
  * Security:
  *  - writes require `Content-Type: application/json` (415 otherwise) and a
@@ -28,6 +35,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 
 import {
+  ACL_MODES,
   API_PREFIX,
   type AclConfig,
   type AssignResult,
@@ -1173,10 +1181,187 @@ async function handleAlertPost(deps: RpcDeps, body: Record<string, any>, url: UR
   });
 }
 
+function cloneAclConfig(acl: AclConfig | null | undefined): AclConfig {
+  const sessions: AclConfig['sessions'] = {};
+  for (const [sessionKey, binding] of Object.entries(acl?.sessions ?? {})) {
+    if (!binding || typeof binding !== 'object') continue;
+    sessions[sessionKey] = {
+      roles: Array.isArray(binding.roles) ? [...binding.roles] : [],
+      ...(Array.isArray(binding.grants)
+        ? {
+            grants: binding.grants.map((grant) => ({
+              capabilities: [...grant.capabilities],
+              scope: grant.scope,
+            })),
+          }
+        : {}),
+    };
+  }
+  return {
+    schema_version: typeof acl?.schema_version === 'number' ? acl.schema_version : 1,
+    mode: acl?.mode ?? 'role_based',
+    sessions,
+    auto_grants: (acl?.auto_grants ?? []).map((grant) => ({
+      ...grant,
+      capabilities: [...grant.capabilities],
+    })),
+  };
+}
+
+async function handleAclGet(deps: RpcDeps, url: URL, res: any): Promise<void> {
+  const sessionId = getParam(url, 'sessionId');
+  const workspace = getParam(url, 'workspace');
+  const runtime = await resolveRuntimeQuery(deps.registry, workspace, sessionId);
+  const boardParam = getParam(url, 'board') || getParam(url, 'board_id');
+  const boardId = await runtime.store.resolveBoardId(boardParam || undefined);
+  if (!boardId) {
+    throw new HttpError(
+      404,
+      'BOARD_NOT_FOUND',
+      boardParam ? `画板不存在：${boardParam}` : '工作区还没有画板，请先创建画板',
+    );
+  }
+  const aclState = await runtime.store.getAclState(boardId);
+  let sessions: SessionInfo[] = [];
+  try {
+    sessions = await deps.registry.listSessionsSafe(runtime.root, sessionId || undefined);
+  } catch {
+    sessions = [];
+  }
+  const boundRoles =
+    sessionId && Array.isArray(aclState.acl?.sessions?.[sessionId]?.roles)
+      ? [...(aclState.acl.sessions[sessionId]!.roles as string[])]
+      : [];
+  let myRoles: string[] = boundRoles;
+  let myCapabilities: Capability[] = [];
+  if (sessionId) {
+    try {
+      const snapshot = await runtime.store.getSnapshot(boardId, {
+        kind: 'session',
+        session_id: sessionId,
+      });
+      if (Array.isArray(snapshot.my_roles)) myRoles = snapshot.my_roles;
+      if (Array.isArray(snapshot.my_capabilities)) myCapabilities = snapshot.my_capabilities;
+    } catch {
+      myCapabilities = [];
+    }
+  }
+  sendJson(res, 200, {
+    ok: true,
+    board_id: boardId,
+    acl: aclState.acl,
+    roles: aclState.roles,
+    sessions,
+    my_roles: myRoles,
+    my_capabilities: myCapabilities,
+    auto_grants: aclState.acl?.auto_grants ?? [],
+  });
+}
+
 async function handleAclPost(deps: RpcDeps, body: Record<string, any>, url: URL, res: any): Promise<void> {
   const sessionId = pickSessionId(body) || getParam(url, 'sessionId');
   const runtime = await resolveRuntimeForBody(deps.registry, body, url);
   const boardId = requireString(body, 'board_id');
+  const action = typeof body.action === 'string' ? body.action.trim() : '';
+
+  if (action) {
+    const resolved = (await runtime.store.resolveBoardId(boardId)) ?? boardId;
+    const aclState = await runtime.store.getAclState(resolved);
+    const nextAcl = cloneAclConfig(aclState.acl);
+    const availableRoles = Object.keys(aclState.roles?.roles ?? {});
+
+    if (action === 'set_mode') {
+      const mode = strField(body, 'mode');
+      if (!(ACL_MODES as readonly string[]).includes(mode)) {
+        throw new HttpError(
+          400,
+          'INVALID_MODE',
+          `未知 ACL 模式：${mode || '(空)'}（应为 ${ACL_MODES.join(' / ')}）`,
+          { available_modes: [...ACL_MODES] },
+        );
+      }
+      nextAcl.mode = mode as AclConfig['mode'];
+    } else if (action === 'grant_session') {
+      const targetSessionId = strField(body, 'session_id') || strField(body, 'target_session_id');
+      if (!targetSessionId) throw new HttpError(400, 'MISSING_SESSION_ID', '缺少 session_id 参数');
+      const rolesInput = body.roles;
+      if (rolesInput !== undefined && rolesInput !== null && !Array.isArray(rolesInput)) {
+        throw new HttpError(400, 'INVALID_ROLES', 'roles 必须是字符串数组');
+      }
+      const requestedRoles: string[] = [];
+      for (const rawRole of Array.isArray(rolesInput) ? rolesInput : []) {
+        if (typeof rawRole !== 'string' || !rawRole.trim()) {
+          throw new HttpError(400, 'INVALID_ROLES', 'roles 必须是非空字符串数组');
+        }
+        const role = rawRole.trim();
+        if (!availableRoles.includes(role)) {
+          throw new HttpError(400, 'INVALID_ROLE', `未知角色：${role}`, {
+            available_roles: availableRoles,
+          });
+        }
+        if (!requestedRoles.includes(role)) requestedRoles.push(role);
+      }
+      let roles = requestedRoles;
+      if (roles.length === 0) {
+        if (availableRoles.includes('worker')) roles = ['worker'];
+        else if (availableRoles.length > 0) roles = [availableRoles[0]!];
+        else throw new HttpError(400, 'INVALID_ROLE', '角色配置为空，无法授权', { available_roles: [] });
+      }
+      const existing = nextAcl.sessions[targetSessionId];
+      const mergedRoles = [...(existing?.roles ?? [])];
+      for (const role of roles) {
+        if (!mergedRoles.includes(role)) mergedRoles.push(role);
+      }
+      nextAcl.sessions[targetSessionId] = {
+        ...(existing ?? {}),
+        roles: mergedRoles,
+        ...(existing?.grants
+          ? {
+              grants: existing.grants.map((grant) => ({
+                capabilities: [...grant.capabilities],
+                scope: grant.scope,
+              })),
+            }
+          : {}),
+      };
+    } else if (action === 'revoke_session') {
+      const targetSessionId = strField(body, 'session_id') || strField(body, 'target_session_id');
+      if (!targetSessionId) throw new HttpError(400, 'MISSING_SESSION_ID', '缺少 session_id 参数');
+      delete nextAcl.sessions[targetSessionId];
+      nextAcl.auto_grants = nextAcl.auto_grants.filter((grant) => grant.session_id !== targetSessionId);
+    } else if (action === 'clear_auto_grants') {
+      nextAcl.auto_grants = [];
+    } else {
+      throw new HttpError(
+        400,
+        'INVALID_ACTION',
+        `未知 ACL action：${action}（应为 set_mode / grant_session / revoke_session / clear_auto_grants）`,
+      );
+    }
+
+    const result = await runtime.store.setAcl(
+      resolved,
+      nextAcl,
+      actorHuman(sessionId || undefined),
+    );
+    runtime.invalidateFrozenCache();
+    let updatedAcl: AclConfig | undefined;
+    if (result.ok !== false) {
+      try {
+        updatedAcl = (await runtime.store.getAclState(resolved)).acl;
+      } catch {
+        updatedAcl = nextAcl;
+      }
+    }
+    sendJson(res, 200, {
+      ok: result.ok !== false,
+      result,
+      ...(updatedAcl ? { acl: updatedAcl } : {}),
+      ...(result.error ? { error: result.error } : {}),
+    });
+    return;
+  }
+
   const acl = body.acl;
   if (acl === null || typeof acl !== 'object' || Array.isArray(acl)) {
     throw new HttpError(400, 'INVALID_ACL', 'acl 必须是对象');
@@ -1341,6 +1526,8 @@ export function createCanvasHttpHandler(
             return await handleSessionsGet(deps, url, res);
           case '/activity':
             return await handleActivityGet(deps, url, res);
+          case '/acl':
+            return await handleAclGet(deps, url, res);
           case '/asset':
             return await handleAssetGet(deps, url, res, method);
           case '/asset/svg':

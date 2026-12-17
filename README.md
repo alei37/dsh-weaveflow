@@ -39,7 +39,8 @@
 
 - 顶部只有一条 ≤44px 的紧凑顶栏：左侧是画板切换下拉（新建 / 重命名 / 置顶 / 归档 / 删除；删除时目录移入 `.dsh-canvas/trash/`，不丢数据），旁边是阶段快速跳转胶囊（按分组聚合标签与完成数，点击聚焦对应阶段）。
 - 顶栏右侧：视角透镜（状态 / 负责人 / 评审与告警）、撤销 / 重做、待办与审批入口、更多菜单（连接状态等）。
-- **全局态势与筛选**：画板切换旁显示 `done/total` 微型进度条（悬停展示各状态计数）；筛选胶囊一键切换「全部 / 进行中 / 待审批 / 阻塞与异常 / 待处理提议」，非匹配节点、连线与便签自动淡化（0.22，悬停 0.55），匹配项保持全亮，便于在大图中锁定问题链。
+- **全局态势与筛选**：画板切换旁显示 `done/total` 微型进度条（悬停展示各状态计数）；筛选胶囊一键切换「全部 / 进行中 / 待审批 / 阻塞与异常 / 待处理提议」，非匹配节点、连线与便签自动淡化（0.22，悬停 0.55），匹配项保持全亮，便于在大图中锁定问题链。窄容器（≤900px）下 5 个筛选胶囊自动收进一个带匹配数量角标的「筛选」按钮 + Popover（含各筛选计数），不再挤扁顶栏。
+- **画布 / 清单双视图**：顶栏切换「画布 / 清单」，两者共享同一份状态筛选与快速搜索。清单视图按分组（含 `done/total` 进度）与依赖拓扑顺序列出节点，展示状态、负责人、摘要或卡点原因、审批门快捷通过/驳回，以及「定位画布 / 详情」操作；窄侧边栏里也能清楚浏览整条流程。
 - **快速定位（`Ctrl/Cmd+K` 或 `/`）**：即时模糊搜索节点标题、ID、标签、负责人、摘要与便签正文（子串优先 + 顺序子序列 + 多词 AND），回车或点击后平滑居中并短暂高亮目标节点（约 1.5s），Esc 关闭。
 - **动态流（Activity Feed）**：顶栏「动态」浮层读取 `GET /activity`（最近 30 条 `ops.jsonl` 变更与 `notes.jsonl` 批注的合并流），区分人类 / AI 会话（显示会话标题）/ 自动化；点击条目直接定位节点并脉冲高亮。`status === 'running'` 或所属会话运行中的节点显示呼吸状态点与流动虚线边；SSE 收到外部更新时对应节点短暂脉冲描边。
 - 大画板可读优先：没有保存视口时，若整图适配后字号过小（fit zoom < 0.68），默认以约 86% 比例锚定左上角打开；`F` 或底部工具坞的「适应」回到全图；缩放到 < 56% 时自动进入远景 LOD（卡片简化为标题 + 状态色/色条），全图不再是一墙看不清的小字。
@@ -47,8 +48,10 @@
 
 ### 2.2 节点、连线与画布操作
 
-- **节点卡片（去臃肿）**：默认视图只保留类型图标、最多 2 行的清晰标题（卡片宽 280px，防孤字排版）、极简状态胶囊与可选封面缩略图；负责人、审批方式、冻结、待确认提议、批注数、标签、源文件等次要信息收进悬停轻提示与选中工具条，降低视觉噪音。低于 ~56% 缩放自动进入远景 LOD（只留标题与状态色）。
+- **节点卡片（信息层次与四类形态）**：默认展示类型图标、最多 2 行标题（280px 宽防孤字）、最多 2 行 `summary` 摘要预览（12px）与极简状态点/胶囊；`blocked / failed / waiting_review` 在卡片底部以柔和语义浅底条优先显示 1 行 `blocker_reason / next_action`（缺省回退摘要），无需悬停即可扫清卡点。四类节点视觉分化：`step` 采用左侧 3px 圆润语义竖条 + 1px 细边；`gate` 为双层细边 + 微琥珀徽章，通过/驳回快捷按钮固定在卡片底部独立操作槽（不再挤压标题）；`artifact` 带封面时以全宽顶部封面呈现「作品卡」；`board_link` 用叠层卡片阴影 + 子画板进度条。`done` 节点温和退让，`waiting_review / blocked / failed` 柔和语义描边微光，`running` 保留呼吸状态点与流动边。负责人、审批方式、冻结、提议、批注数、标签、源文件等次要信息只在**纯悬停**（约 280ms 延迟，选中/拖拽/编辑时绝不出现）的浮层与选中工具条中展示。低于 ~56% 缩放自动进入远景 LOD（只留标题与状态色）。
 - **原地微操与协作信号**：点击卡片状态胶囊弹出 7 状态切换面板（`pending/ready/running/waiting_review/blocked/done/failed`，即时落盘并进入撤销历史）；冻结节点全部选项禁用并显示冻结原因。`waiting_review` 审批门在卡片右下显示「通过 / 驳回」快捷按钮。负责人（角色缩写或会话缩写点）、产出物数量、未忽略告警数在卡片底部以低噪音微徽章呈现（≥56% 缩放可见，远景 LOD 自动隐藏）。
+- **依赖链聚焦**：选中单个节点时自动沿 `edges` 计算全部上游前置与下游影响节点及相关连线并高亮整条链路，其余无关节点/连线平滑淡化（0.28 / 0.26）；上游蓝调、下游琥珀调、焦点保持品牌环与完整不透明度；点击空白或按 `Esc` 立即恢复。筛选淡化与依赖聚焦可叠加。
+- **连线与分组质感**：默认边 1.5px、标签胶囊低侵入（10px、默认 0.74 透明度），悬停/选中/聚焦链/已完成边（低饱和）分别提亮或弱化；回退边虚线绕行、条件边标签胶囊、断边红色保持区分。分组使用 3%–4% 极轻着染 + 1px 发丝边 + 18px 圆角，阶段标题为左上角自适应胶囊（组名 + `done/total` 进度），画布底色为清爽中性纸感/深炭灰。
 - **便签**：柔和的暖黄 / 薄荷 / 浅粉 / 浅蓝实色底、微投影与清晰文字对比度；双击便签正文原地编辑。
 - **悬浮工具坞（底部居中）**：选择(V) / 抓手(H) / 新建节点(N) / 新建分组(G) / 新建便签(S) / 一键整理 / 缩放 −、百分比、+ / 适应 / 小地图开关 / 帮助(?)。常驻底部文字提示条已移除；点击 `?` 打开帮助浮层，不再遮挡节点。
 - **平移与缩放**：默认「选择」模式下左键拖空白为框选（Shift 加选）；「抓手」模式或按住 `Space` 临时左键拖拽平移（鼠标中键也可平移）；滚轮缩放；`F` 适应视图。
@@ -64,6 +67,7 @@
 
 - **内容**：Markdown 安全渲染预览；原文按行号展示，可拖选连续行用于生成 `@node:<id>#L<start>-L<end>` 引用（行号与 sha256 由服务端校验）；原始编辑区可保存正文。
 - **产出图**：自动收集 front matter `outputs` 与正文 Markdown 图片；缩略图懒加载、点击灯箱看原图、置顶（决定封面）、移除、两张图左右并排对比；支持按图生成 `@node:<id>#img:<output_id>` 引用。**`.svg` 产出物**在缩略图列表、灯箱与卡片封面角标上都提供「编辑 SVG」入口，打开交互式 SVG 图件工作台。
+- **协作交接**：抽屉顶部直接展示 `blocker_reason`（卡点原因，柔和 danger 底）与 `next_action`（下一步 / 期望动作，柔和 info 底），与卡片原因条、Agent `canvas_read(view="briefing")` 保持同一份结构化语义。
 - **批注**：查看/追加 `notes.jsonl` 批注与评审结论（verdict），显示指令块（directives）与最近评审结果。
 - **提议**：该节点相关的待审批提议入口。
 - **错误**：解析问题、缺失源文件等诊断信息与原始内容。
@@ -111,6 +115,30 @@
 
 接口：`GET /asset/svg?workspace=&path=&sessionId=` 返回 `{ ok, workspace, path, content, size, mtime, hash }`；`POST /asset/svg` 接收 `{ workspace, path, content, expected_hash?, board_id?, node_id?, sessionId? }`，返回 `{ ok, workspace, path, hash, size, mtime, backup? }`。错误码：`SVG_INVALID`(400)、`SVG_CONFLICT`(409)、`ASSET_FORBIDDEN`(403)、`ASSET_NOT_FOUND`(404)。
 
+### 2.7 协作设置（权限与自动化）
+
+顶栏 `⋯` 菜单 →「协作设置 · 权限与自动化」打开弹窗，无需手改 YAML：
+
+- **协作权限模式**：三张单选卡片即时切换 `open`（开放协作：会话可直接写入）/ `role_based`（角色管控：按会话角色与自动授权判定）/ `strict`（严格模式：写入前需人工审批或一次性票据），当前模式高亮展示。
+- **会话授权**：列出当前/近期工作区会话（标记当前与运行中会话），展示显式角色与自动授权能力；可为会话选择 `roles.yaml` 中的角色一键「授予 / 添加角色」（保留已有角色并集），或「撤销角色」（同时移除该会话绑定与匹配的自动授权）。
+- **自动授权（auto_grants）**：查看每条自动授权的会话、能力、范围、原因/时间；支持一键「清除全部自动授权」。
+- **自动化规则**：开关 `automation.auto_advance`（自动推进 `pending → ready / waiting_review`）；逐条查看规则表达式与通知会话并开关每条规则的 `enabled`；修改通过 `set_automation` 写入 `BOARD.md` 的 workflow-graph 并进入 SSE/撤销链路。空规则时给出配置提示。
+- 弹窗在窄侧边栏内自适应（顶层遮罩限制在插件面板内，不再溢出面板），浅/深色主题均使用统一 token；Esc / 点击遮罩 / 关闭按钮退出。
+
+### 2.8 工作区自动简报（`BRIEFING.md`）
+
+每次画板写入或状态变化后，宿主自动以原子写方式刷新 `<workspace>/.dsh-canvas/BRIEFING.md`（≤ ~100 行，失败不影响主操作、不触发外部修改告警）：
+
+- 当前活跃画板（`default_board` → 首个未归档 → 首个画板）标题、ID、路径与暂停状态；
+- 总进度（`done/total` 与各状态计数）、待审批提议数量；
+- **待人工审批**：`waiting_review` 审批门的标题、ID、审批方式、源文件路径与 `next_action / blocker_reason / 摘要`；
+- **阻塞与失败节点**：`blocked / failed` 节点的卡点原因、下一步与对应 `.md` 文件路径；
+- **可执行下一步**：`ready` 节点的 `next_action`、负责会话与路径；
+- 其他未归档画板的一行进度摘要。
+
+新启动的 AI 会话只需读取该文件即可发现当前活跃画板与需要人工介入的节点，无需人工提醒。
+
+
 ---
 
 ## 3. 工作区磁盘协议
@@ -125,6 +153,7 @@
 │  ├─ tickets.json            # 一次性票据与预览（含撤销/过期）
 │  ├─ proposals.json          # 待审批提议
 │  ├─ alerts.json             # 告警（含回滚用的前一份内容）
+│  ├─ BRIEFING.md             # 自动生成的工作区简报（活跃画板/进度/待审批/阻塞与路径）
 │  └─ trash/                  # 删除画板时的目录回收站
 └─ workflows/<board_id>/
    ├─ BOARD.md                # 标题 + 说明 + 唯一的 workflow-graph 块
@@ -193,6 +222,8 @@ owner_session: session-xxx # 当前负责的会话（owner:self 权限依据）
 owner_role: qc_reviewer    # 可选，显示用
 tags: [准备, 输入]
 summary: 收集本次发布所需输入并确认基础事实。
+blocker_reason: ""           # 可选：卡点原因（blocked/failed/waiting_review 时优先呈现）
+next_action: ""              # 可选：下一步 / 期望人工决策
 outputs:
   - id: fig_check
     path: figs/precheck.png
@@ -209,6 +240,7 @@ outputs:
 <!-- canvas:directives:end -->
 ```
 
+- `blocker_reason` / `next_action` 为可选结构化交接字段：可通过 `canvas_patch` 的 `add_node` / `update_node` 写入或置空（null），并在卡片原因条、`NodeDrawer` 协作交接区、`canvas_read(view="briefing")` 与 `BRIEFING.md` 中统一呈现；空值序列化为 YAML `null` 且语义等价于缺失。
 - front matter 解析容错：只有解析失败的节点降级显示（含错误行号、原始文本），其余节点照常显示；**损坏文件不会被自动重写**。
 - 外部链接的 `.md`（例如 `docs/plan.md`）：画布只读映射其标题/正文/图片，自动化不会改写它；只有人类显式编辑或 Agent 获得包含该节点的 Ticket 时才会改动。
 - 标题优先级：`graph` 中显式 `title` → front matter `title` → 正文第一个 `#` → 文件名。
@@ -302,9 +334,9 @@ roles:
 | 工具 | 用途 | 关键参数 |
 |---|---|---|
 | `canvas_list_boards` | 列出工作区画板（进度、是否暂停、默认画板）及当前会话在各画板的角色/能力 | 无 |
-| `canvas_read` | 分层读取：`briefing`（态势简报：进度、可执行 ready 节点及 owner_session、阻塞/失败原因、待审批门、待处理提议/预览计数、最近 10 条动态）、`summary`（拓扑+节点摘要+分组完成度+便签正文）、`subgraph`（节点邻域）、`node_detail`（正文/front matter/批注/产出元数据）、`layout`（坐标/分组/便签）、`proposals`（待审提议与预览） | `view`（必填）、`board_id`、`node_id`、`depth` |
+| `canvas_read` | 分层读取：`briefing`（态势简报：进度、可执行 ready 节点及 owner_session、阻塞/失败原因、`blocker_reason` / `next_action` 结构化交接字段、待审批门、待处理提议/预览计数、最近 10 条动态）、`summary`（拓扑+节点摘要+分组完成度+便签正文）、`subgraph`（节点邻域）、`node_detail`（正文/front matter/批注/产出元数据）、`layout`（坐标/分组/便签）、`proposals`（待审提议与预览） | `view`（必填）、`board_id`、`node_id`、`depth` |
 | `canvas_create_board` | 创建项目工作流画板：`template=pipeline` 或直接传 `groups / nodes / edges` 一次建板并默认分组复合排版；工作区尚无画板时任何会话可直接创建，已有画板时需 `topology.write`（否则提示改用 `canvas_propose` 或请人类创建） | `title`、`id`、`template`、`groups`、`nodes`、`edges`、`auto_layout` |
-| `canvas_patch` | 声明式修改（节点/正文/边/布局/状态/产出/审批门）。`ops` 用 `oneOf` 描述 12 种高频操作精确字段，结构不合法返回 `INVALID_OP` 与 `op_index / expected_fields / field_hints`；支持 `auto_layout=true` 在同一提交内自动排版（带 `ticket_id` 时不可用）。返回 `PatchResult` | `ops`（必填）、`board_id`、`base_rev`、`ticket_id`、`auto_layout` |
+| `canvas_patch` | 声明式修改（节点/正文/边/布局/状态/产出/审批门/分组/便签/自动化）。`ops` 用 `oneOf` 描述 22 种高频操作精确字段（含 `blocker_reason` / `next_action`），结构不合法返回 `INVALID_OP` 与 `op_index / expected_fields / field_hints`；支持 `auto_layout=true` 在同一提交内自动排版（带 `ticket_id` 时不可用）。返回 `PatchResult` | `ops`（必填）、`board_id`、`base_rev`、`ticket_id`、`auto_layout` |
 | `canvas_auto_layout` | 对整板执行分组复合 ELK 排版（组内布局 → 分组包围盒 → 组间排列），返回 `PatchResult` 与 `layout_check`（重叠/越界/交叉边/悬空边） | `board_id`、`direction`（RIGHT/DOWN）、`base_rev` |
 | `canvas_propose` | 提交待人类审批的提议（任意只读会话可用）；同样校验 `ops` 结构与字段提示 | `reason`、`ops`（必填）、`board_id`、`requested_scope`、`base_rev` |
 | `canvas_note_append` | 追加侧车批注/评审结论（`review.write` 权限用于 review/qc 或带 verdict） | `node_id`、`text`（必填）、`board_id`、`kind`、`verdict`、`data` |
@@ -312,7 +344,7 @@ roles:
 
 ### 4.1 `CanvasOp` 一览
 
-- **节点**：`add_node`、`remove_node`（内部节点默认删除文件；外部文件仅解除关联）、`update_node`（title/status/summary/tags/owner_session/owner_role/kind/source/gate_mode/target_board）、`update_node_body`、`replace_node_lines`、`relink_source`
+- **节点**：`add_node`、`remove_node`（内部节点默认删除文件；外部文件仅解除关联）、`update_node`（title/status/summary/tags/owner_session/owner_role/blocker_reason/next_action/kind/source/gate_mode/target_board）、`update_node_body`、`replace_node_lines`、`relink_source`
 - **连线**：`add_edge`、`update_edge`、`remove_edge`
 - **画板**：`set_board_title`、`set_paused`、`set_automation`
 - **布局**：`set_node_layout`、`set_layout`（节点/分组/便签/视口批量）、`add_group`、`update_group`、`remove_group`、`add_sticky`、`update_sticky`、`remove_sticky`、`set_frozen`
@@ -363,7 +395,7 @@ Ticket 票据状态码：`TICKET_INVALID` / `TICKET_EXPIRED` / `TICKET_USED` / `
   - 普通节点 → 自动变为 `ready`；
   - 审批门节点 → 自动变为 `waiting_review`（提醒负责人/门角色会话）。
 - 节点变为 `ready` 时，向 `owner_session` 发送站内消息；审批门等待时通知 `owner_session` 或 `gate_mode=role:<role>` 绑定的会话（未配置时回退到 `pipeline_controller` 角色会话）。
-- **规则**：`automation.rules[].on` 支持 `status == 'failed'`、`status != 'done'`，可用 `&&` 组合；命中且状态新进入时向 `notify` 里的会话发送消息（同一状态不重复轰炸，状态变化后可再次触发）。
+- **规则**：`automation.rules[].on` 支持 `status == 'failed'`、`status != 'done'`，可用 `&&` 组合；命中且状态新进入时向 `notify` 里的会话发送消息（同一状态不重复轰炸，状态变化后可再次触发）。规则可设 `enabled: false` 暂停（不参与匹配、不保留通知状态，重新启用后会重新评估）；`automation.auto_advance` 与规则均可在「协作设置」弹窗或通过 `set_automation` 修改。每次写入/状态变更后自动刷新 `.dsh-canvas/BRIEFING.md` 工作区简报。
 - 自动推进/规则产生的改动也会写入 `ops.jsonl`（`source: "automation"`，不可撤销），并刷新 rev 与 SSE。
 - `paused: true` 暂停自动推进；手动修改状态、审批、`set_paused`、`set_automation` 始终可用。
 
@@ -470,7 +502,7 @@ dsh plugin --profile web add link:$(pwd)
 ```bash
 pnpm test:core             # 核心纯模块测试（md-codec、schema、permissions、tickets、layout、layout-check、store）
 pnpm test:integration      # Host 路由/工具/监听器/资产与 SVG 接口的假 ctx 集成测试
-pnpm test                  # 全部 vitest（当前 25 个文件 / 473 个测试）
+pnpm test                  # 全部 vitest（当前 29 个文件 / 522 个测试）
 pnpm exec tsc -p tsconfig.json --noEmit   # TypeScript 类型检查
 pnpm build                 # scripts/build.mjs：打包 Host ESM 与 Client bundle
 node scripts/build-styles.mjs # 由 app.css + XYFlow 基础样式生成 packages/web-ui/src/styles.ts

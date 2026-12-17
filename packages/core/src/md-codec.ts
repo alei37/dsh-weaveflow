@@ -257,6 +257,16 @@ function asString(value: unknown, fallback = ''): string {
   return fallback;
 }
 
+/** Trimmed non-empty text from string/number; anything else (or empty) is null. */
+export function asOptionalText(value: unknown): string | null {
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    return trimmed === '' ? null : trimmed;
+  }
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+  return null;
+}
+
 function asStringArray(value: unknown): string[] {
   if (Array.isArray(value)) return value.map((item) => asString(item)).filter((item) => item.length > 0);
   if (typeof value === 'string' && value.trim() !== '') {
@@ -444,6 +454,8 @@ export function parseNodeMarkdown(raw: string, options: ParseNodeOptions = {}): 
   const tags = frontmatter ? asStringArray(frontmatter.tags) : [];
   const title = asString(frontmatter?.title).trim() || titleFromH1 || fallbackTitle;
   const summary = asString(frontmatter?.summary).trim();
+  const blocker_reason = asOptionalText(frontmatter?.blocker_reason);
+  const next_action = asOptionalText(frontmatter?.next_action);
   const ownerSessionRaw = frontmatter?.owner_session;
   const owner_session = typeof ownerSessionRaw === 'string' && ownerSessionRaw.trim() !== '' ? ownerSessionRaw.trim() : null;
   const ownerRoleRaw = frontmatter?.owner_role;
@@ -467,6 +479,8 @@ export function parseNodeMarkdown(raw: string, options: ParseNodeOptions = {}): 
     title,
     status,
     summary,
+    blocker_reason,
+    next_action,
     tags,
     owner_session,
     owner_role,
@@ -765,6 +779,7 @@ export function normalizeGraph(value: unknown, boardId: string): { graph: BoardG
         .map((rule) => ({
           on: asString(rule.on),
           notify: asStringArray(rule.notify),
+          ...(typeof rule.enabled === 'boolean' ? { enabled: rule.enabled } : {}),
         }))
         .filter((rule) => rule.on !== '' && rule.notify.length > 0);
     }
@@ -1058,6 +1073,8 @@ export function createNodeMarkdown(input: {
   title: string;
   status?: NodeStatus;
   summary?: string;
+  blocker_reason?: string | null;
+  next_action?: string | null;
   tags?: string[];
   owner_session?: string | null;
   owner_role?: string | null;
@@ -1073,6 +1090,10 @@ export function createNodeMarkdown(input: {
   if (input.owner_role) fm.owner_role = input.owner_role;
   if (input.tags && input.tags.length > 0) fm.tags = input.tags;
   if (input.summary) fm.summary = input.summary;
+  const blockerReason = asOptionalText(input.blocker_reason);
+  if (blockerReason !== null) fm.blocker_reason = blockerReason;
+  const nextAction = asOptionalText(input.next_action);
+  if (nextAction !== null) fm.next_action = nextAction;
   if (input.outputs && input.outputs.length > 0) fm.outputs = input.outputs;
   const lines = ['---'];
   for (const [key, value] of Object.entries(fm)) lines.push(...renderFrontMatterEntry(key, value));

@@ -10,11 +10,14 @@
 - **FigJam 风格白板体验**：紧凑顶栏（≤44px）收纳画板切换、总进度、阶段胶囊、状态/告警筛选、快速定位（Ctrl/Cmd+K 或 /）、动态流、视角与待办入口，底部悬浮工具坞统一选择/抓手/新建/整理/缩放；卡片只留类型、标题、状态与封面，次要信息收进悬停浮层；便签使用柔和实色底。四向连接桩 + 回退边绕行、拖入/拖出分组与分组自动撑大、ELK 分组复合排版、V/H/空格平移、Delete/方向键/Ctrl+D、双击空白建节点，接近现代白板的手感。
 - **交互式 SVG 图件工作台**：`.svg` 产出物可从卡片封面角标、抽屉画廊或灯箱一键打开工作台，在页面内直接点选/拖拽图元、编辑文字与样式、管理图层、撤销重做、切换源码、另存新版本，并在保存时做乐观并发校验与自动备份；可把选中的图元（id、CSS 路径、SVG 片段）连同文件与节点信息交给 AI 修改。
 - **人机协同临场感**：顶栏「动态」浮层合并展示人类 / AI 会话 / 自动化的最近变更与批注，点击定位并脉冲；运行中节点呼吸状态点、SSE 外部更新脉冲描边；卡片状态胶囊原地切换 7 状态、审批门卡片快捷通过/驳回、负责人/产出/告警极简微徽章（远景 LOD 自动隐藏）；分配面板提供 4 个快捷指令预设。
+- **视觉与现代白板手感**：统一浅/深色设计 token；卡片正面直接展示摘要与 1 行语义卡点/待审原因，`step / gate / artifact / board_link` 四类形态分化，审批门快捷操作固定在底部操作槽，产出物为全宽封面作品卡；纯悬停延迟浮层不遮挡操作；选中节点高亮上下游依赖链并淡化无关节点/连线；分组轻色染 + 阶段胶囊头；顶栏支持「画布 / 清单」双视图（共享筛选与搜索）与窄容器筛选 Popover。
+- **权限与自动化可视化**：顶栏菜单「协作设置」弹窗直接切换 `open / role_based / strict`、为近期会话授予/撤销角色、查看/清除 `auto_grants`、开关 `auto_advance` 与每条自动化规则（`enabled`），无需手改 YAML；修改即时落盘并通过 SSE 同步。
+- **结构化交接与工作区简报**：节点 front matter 支持 `blocker_reason` / `next_action`，在卡片、抽屉、Agent briefing 与 `.dsh-canvas/BRIEFING.md` 中统一呈现；每次写入自动重建 BRIEFING.md（活跃画板、进度、待人工审批、阻塞/失败节点与文件路径），新 AI 会话一读即懂。
 - **给 AI 的精确手术刀**：节点、行范围、区域/分组、连线、产出图 5 种引用粒度，选中后「让 AI 改」签发一次性 Ticket，越界修改自动转成待审批提议；`preview_then_accept` 模式下先看文件 diff 和幽灵预览，再接受写入。
 - **人类控制权最高**：冻结节点/分组对 Agent 永远不可改；人工审批门只能人类放行；`strict` 模式还能在 Agent 直接 `write/edit/apply_patch` 冻结 `.md` 时拦截。
 - **容错不白屏**：坏 YAML 只降级单节点并标出行号；坏图块保留上一份有效画布；坏布局自动备份重排；缺文件/缺图片有明确占位；冻结文件被外部改动有告警与一键回滚。
 - **纯 HTTP 局域网可用**：不依赖 `crypto.randomUUID`/`crypto.subtle`；SSE 实时同步，多会话同一画板 1 秒内可见。
-- **Agent 工具齐备**：8 个 `canvas_*` 工具——`canvas_list_boards`、`canvas_read(briefing/summary/...)`、`canvas_create_board`、`canvas_patch`、`canvas_auto_layout`、`canvas_propose`、`canvas_note_append`、`canvas_layout_check`；高频 ops 带 `oneOf` 字段描述与 `INVALID_OP` 自纠提示，输出紧凑 JSON，不灌整篇 Markdown 或 base64。
+- **Agent 工具齐备**：8 个 `canvas_*` 工具——`canvas_list_boards`、`canvas_read(briefing/summary/...)`、`canvas_create_board`、`canvas_patch`、`canvas_auto_layout`、`canvas_propose`、`canvas_note_append`、`canvas_layout_check`；22 种高频 ops 带 `oneOf` 字段描述与 `INVALID_OP` 自纠提示（含 `add_sticky / update_group / set_paused / set_board_title` 等），briefing 节点暴露 `blocker_reason` / `next_action`，输出紧凑 JSON，不灌整篇 Markdown 或 base64。
 
 ## 怎么用
 

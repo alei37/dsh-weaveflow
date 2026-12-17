@@ -16,6 +16,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import {
   API_PREFIX,
+  BRIEFING_REL,
   CANVAS_DIR,
   GRAPH_END,
   GRAPH_START,
@@ -27,6 +28,7 @@ import {
   type Alert,
   type ArtifactInput,
   type AssignResult,
+  type AutomationRule,
   type BoardActivityResult,
   type BoardCreateRequest,
   type BoardCreateResult,
@@ -88,6 +90,7 @@ import {
 import {
   appendDirective,
   appendNoteJsonl,
+  asOptionalText,
   createNodeMarkdown,
   extractGraphBlock,
   hashLines,
@@ -407,6 +410,12 @@ function posixNormalize(rel: string): string {
   return path.posix.normalize(rel.replace(/\\/g, '/')).replace(/^\.\//, '');
 }
 
+function briefingText(value: unknown, max = 160): string {
+  const text = String(value ?? '').replace(/\s+/g, ' ').trim();
+  if (text.length <= max) return text;
+  return `${text.slice(0, max)}…`;
+}
+
 function isInsideRel(rel: string): boolean {
   if (!rel || rel.startsWith('/') || /^[a-zA-Z]:/.test(rel)) return false;
   const normalized = posixNormalize(rel);
@@ -494,6 +503,9 @@ export class WorkspaceStore {
   private echo = new Map<string, { sha: string; at: number }>();
   private queue: Promise<unknown> = Promise.resolve();
   private disposed = false;
+  private briefingDirty = false;
+  private briefingTask: Promise<void> | null = null;
+  private briefingTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(options: WorkspaceStoreOptions) {
     if (!options?.root || !path.isAbsolute(options.root)) {
@@ -634,12 +646,235 @@ export class WorkspaceStore {
     } catch (error) {
       this.log.warn?.('[weaveflow] onChange failed', error);
     }
+    this.scheduleBriefingRefresh();
   }
 
   dispose(): void {
     this.disposed = true;
+    this.briefingDirty = false;
+    if (this.briefingTimer) {
+      clearTimeout(this.briefingTimer);
+      this.briefingTimer = null;
+    }
     this.boards.clear();
     this.echo.clear();
+  }
+
+  // -------------------------------------------------------------------------
+  // Workspace briefing (.dsh-canvas/BRIEFING.md)
+  // -------------------------------------------------------------------------
+
+  /**
+   * Queue a coalesced, best-effort refresh of `.dsh-canvas/BRIEFING.md`.
+   * Called from every `emit`; failures are logged and never escape.
+   */
+  private scheduleBriefingRefresh(): void {
+    if (this.disposed) return;
+    this.briefingDirty = true;
+    if (this.briefingTask) return;
+    if (this.briefingTimer) clearTimeout(this.briefingTimer);
+    const timer = setTimeout(() => {
+      this.briefingTimer = null;
+      this.startBriefingRefresh();
+    }, 250);
+    timer.unref?.();
+    this.briefingTimer = timer;
+  }
+
+  private startBriefingRefresh(): void {
+    if (this.briefingTimer) {
+      clearTimeout(this.briefingTimer);
+      this.briefingTimer = null;
+    }
+    if (this.disposed || this.briefingTask) return;
+    const run = async (): Promise<void> => {
+      while (this.briefingDirty) {
+        this.briefingDirty = false;
+        try {
+          await this.enqueue(() => this.writeWorkspaceBriefing());
+        } catch (error) {
+          this.log.warn?.('[weaveflow] 刷新工作区简报失败', error);
+        }
+      }
+    };
+    this.briefingTask = run()
+      .catch((error) => {
+        this.log.warn?.('[weaveflow] 刷新工作区简报失败', error);
+      })
+      .finally(() => {
+        this.briefingTask = null;
+        if (this.briefingDirty && !this.disposed) this.scheduleBriefingRefresh();
+      });
+  }
+
+  /** Rebuild `.dsh-canvas/BRIEFING.md` now (best-effort; never throws). */
+  async refreshWorkspaceBriefing(): Promise<void> {
+    if (this.disposed) return;
+    this.briefingDirty = true;
+    while (!this.disposed && (this.briefingDirty || this.briefingTask)) {
+      if (!this.briefingTask) this.startBriefingRefresh();
+      if (this.briefingTask) await this.briefingTask;
+      else break;
+    }
+  }
+
+  /** Wait until every queued/in-flight briefing refresh has settled. */
+  async flushWorkspaceBriefing(): Promise<void> {
+    while (this.briefingTimer || this.briefingTask) {
+      if (this.briefingTimer) {
+        clearTimeout(this.briefingTimer);
+        this.briefingTimer = null;
+        if (this.briefingDirty && !this.briefingTask && !this.disposed) this.startBriefingRefresh();
+      }
+      if (this.briefingTask) await this.briefingTask;
+    }
+  }
+
+  private async writeWorkspaceBriefing(): Promise<void> {
+    try {
+      if (this.disposed) return;
+      const content = await this.renderWorkspaceBriefing();
+      await this.writeAtomic(BRIEFING_REL, content, { echo: true });
+    } catch (error) {
+      this.log.warn?.('[weaveflow] 刷新工作区简报失败', error);
+    }
+  }
+
+  private async renderWorkspaceBriefing(): Promise<string> {
+    const index = await this.ensureIndex();
+    await this.ensureRoles();
+    const metas = index.boards;
+    const activeId =
+      index.default_board && metas.some((meta) => meta.id === index.default_board)
+        ? index.default_board
+        : (metas.find((meta) => !meta.archived)?.id ?? metas[0]?.id ?? null);
+    const lines: string[] = [];
+    lines.push('# 织流工作区简报', '');
+    lines.push(`> 自动生成于 ${this.nowIso()}，由画板写入自动刷新，请勿手动编辑。`, '');
+    if (!activeId) {
+      lines.push('当前工作区还没有画板。', '');
+      return lines.join('\n').replace(/\n+$/, '\n');
+    }
+    const meta = metas.find((item) => item.id === activeId)!;
+    let state: BoardState | null = null;
+    try {
+      state = await this.ensureBoardState(meta);
+    } catch (error) {
+      this.log.warn?.('[weaveflow] 简报读取画板失败', meta.id, error);
+    }
+    if (!state) {
+      lines.push('## 当前画板', '', `- 画板：${meta.title || meta.id}（${meta.id}）`, `- 路径：\`${meta.path}\``, '');
+    } else {
+      const pending = this.pendingProposalCounts(state);
+      const summaries: NodeSummary[] = [];
+      for (const graphNode of state.graph.nodes) {
+        const node = state.nodes.get(graphNode.id);
+        if (!node) continue;
+        summaries.push(this.summarizeNode(state, graphNode, node, state.layout, pending, {}));
+      }
+      const counts: Record<NodeStatus, number> = {
+        pending: 0,
+        ready: 0,
+        running: 0,
+        waiting_review: 0,
+        blocked: 0,
+        done: 0,
+        failed: 0,
+      };
+      for (const node of summaries) counts[node.status] += 1;
+      const total = summaries.length;
+      const pendingProposals = state.proposals.filter((proposal) => proposal.status === 'pending').length;
+      lines.push(
+        '## 当前画板',
+        '',
+        `- 画板：${state.boardTitle || meta.title || meta.id}（${meta.id}）`,
+        `- 路径：\`${meta.path}\`（画板文件：\`${state.boardMdRel}\`）`,
+        `- 状态：${state.graph.paused === true ? '已暂停自动推进' : '自动推进中'}；rev ${state.rev}`,
+        '',
+        `总进度：${counts.done}/${total}；ready ${counts.ready}、running ${counts.running}、waiting_review ${counts.waiting_review}、blocked ${counts.blocked}、failed ${counts.failed}、pending ${counts.pending}`,
+        `待审批提议：${pendingProposals} 条`,
+        '',
+      );
+
+      const approvals = summaries.filter((node) => node.status === 'waiting_review' && node.kind === 'gate');
+      lines.push('## 待人工审批', '');
+      if (approvals.length === 0) {
+        lines.push('（暂无）');
+      } else {
+        for (const node of approvals.slice(0, 15)) {
+          const parts = [
+            `- ${briefingText(node.title)}（${node.id}）`,
+            `审批门：${briefingText(node.gate_mode ?? 'human')}`,
+            `来源：\`${node.source}\``,
+          ];
+          if (node.blocker_reason) parts.push(`阻塞原因：${briefingText(node.blocker_reason)}`);
+          if (node.next_action) parts.push(`下一步：${briefingText(node.next_action)}`);
+          if (node.summary) parts.push(`摘要：${briefingText(node.summary)}`);
+          lines.push(parts.join(' · '));
+        }
+        if (approvals.length > 15) lines.push(`- …等 ${approvals.length} 个待人工审批节点`);
+      }
+      lines.push('');
+
+      const blocked = summaries.filter((node) => node.status === 'blocked' || node.status === 'failed');
+      lines.push('## 阻塞与失败节点', '');
+      if (blocked.length === 0) {
+        lines.push('（暂无）');
+      } else {
+        for (const node of blocked.slice(0, 15)) {
+          const parts = [
+            `- [${node.status}] ${briefingText(node.title)}（${node.id}）`,
+            `来源：\`${node.source}\``,
+          ];
+          if (node.blocker_reason) parts.push(`阻塞原因：${briefingText(node.blocker_reason)}`);
+          else if (node.next_action) parts.push(`下一步：${briefingText(node.next_action)}`);
+          else if (node.summary) parts.push(`摘要：${briefingText(node.summary)}`);
+          lines.push(parts.join(' · '));
+        }
+        if (blocked.length > 15) lines.push(`- …等 ${blocked.length} 个阻塞/失败节点`);
+      }
+      lines.push('');
+
+      const ready = summaries.filter((node) => node.status === 'ready');
+      lines.push('## 可执行下一步', '');
+      if (ready.length === 0) {
+        lines.push('（暂无）');
+      } else {
+        for (const node of ready.slice(0, 15)) {
+          lines.push(
+            `- ${briefingText(node.title)}（${node.id}） · 来源：\`${node.source}\` · 下一步：${briefingText(node.next_action ?? '（未填写）')} · 负责会话：${node.owner_session ? briefingText(node.owner_session) : '（未分配）'}`,
+          );
+        }
+        if (ready.length > 15) lines.push(`- …等 ${ready.length} 个就绪节点`);
+      }
+      lines.push('');
+    }
+
+    const others = metas.filter((item) => item.id !== activeId && !item.archived);
+    if (others.length > 0) {
+      lines.push('## 其他画板', '');
+      for (const other of others.slice(0, 15)) {
+        let done = 0;
+        let total = 0;
+        let paused = false;
+        try {
+          const otherState = await this.ensureBoardState(other);
+          paused = otherState.graph.paused === true;
+          total = otherState.graph.nodes.length;
+          for (const graphNode of otherState.graph.nodes) {
+            if (nodeStatusOf(otherState.nodes.get(graphNode.id)) === 'done') done += 1;
+          }
+        } catch (error) {
+          this.log.warn?.('[weaveflow] 简报读取其他画板失败', other.id, error);
+        }
+        lines.push(
+          `- ${briefingText(other.title || other.id)}（${other.id}） · 路径：\`${other.path}\` · 进度：${done}/${total}${paused ? ' · 已暂停' : ''}`,
+        );
+      }
+      if (others.length > 15) lines.push(`- …等 ${others.length} 个画板`);
+      lines.push('');
+    }
+    return lines.join('\n').replace(/\n+$/, '\n');
   }
 
   // -------------------------------------------------------------------------
@@ -1337,6 +1572,8 @@ export class WorkspaceStore {
       title: (typeof graphNode.title === 'string' && graphNode.title.trim()) || parsed?.title || node.id,
       status: parsed?.status ?? 'pending',
       summary: parsed?.summary ?? '',
+      blocker_reason: parsed?.blocker_reason ?? null,
+      next_action: parsed?.next_action ?? null,
       tags: parsed?.tags ?? [],
       owner_session: parsed?.owner_session ?? null,
       owner_role: parsed?.owner_role ?? null,
@@ -1570,6 +1807,7 @@ export class WorkspaceStore {
     const activeKeys = new Set<string>();
     const rules = state.graph.automation?.rules ?? [];
     for (const rule of rules) {
+      if (rule.enabled === false) continue;
       if (!rule.on || rule.notify.length === 0) continue;
       for (const graphNode of state.graph.nodes) {
         const status = statuses.get(graphNode.id) ?? 'pending';
@@ -1903,13 +2141,26 @@ export class WorkspaceStore {
   private createNodeRawFor(
     ctx: VirtualContext,
     nodeId: string,
-    input: { title: string; status?: NodeStatus; summary?: string; tags?: string[]; owner_session?: string | null; owner_role?: string | null; body?: string; outputs?: ArtifactInput[] },
+    input: {
+      title: string;
+      status?: NodeStatus;
+      summary?: string;
+      blocker_reason?: string | null;
+      next_action?: string | null;
+      tags?: string[];
+      owner_session?: string | null;
+      owner_role?: string | null;
+      body?: string;
+      outputs?: ArtifactInput[];
+    },
   ): string {
     return createNodeMarkdown({
       id: nodeId,
       title: input.title,
       status: input.status ?? 'pending',
       summary: input.summary,
+      blocker_reason: input.blocker_reason,
+      next_action: input.next_action,
       tags: input.tags,
       owner_session: input.owner_session,
       owner_role: input.owner_role,
@@ -1989,6 +2240,8 @@ export class WorkspaceStore {
             title,
             status: statusRaw,
             summary: input.summary,
+            blocker_reason: input.blocker_reason,
+            next_action: input.next_action,
             tags: input.tags,
             owner_session: input.owner_session,
             owner_role: input.owner_role,
@@ -2111,6 +2364,8 @@ export class WorkspaceStore {
         }
         if (patch.status !== undefined) fmUpdates.status = patch.status;
         if (patch.summary !== undefined) fmUpdates.summary = String(patch.summary);
+        if (patch.blocker_reason !== undefined) fmUpdates.blocker_reason = asOptionalText(patch.blocker_reason);
+        if (patch.next_action !== undefined) fmUpdates.next_action = asOptionalText(patch.next_action);
         if (patch.tags !== undefined) fmUpdates.tags = patch.tags;
         if (patch.owner_session !== undefined) fmUpdates.owner_session = patch.owner_session ?? null;
         if (patch.owner_role !== undefined) fmUpdates.owner_role = patch.owner_role ?? null;
@@ -2275,7 +2530,15 @@ export class WorkspaceStore {
           if (Array.isArray(op.automation.rules)) {
             auto.rules = op.automation.rules
               .filter((rule) => rule && typeof rule.on === 'string' && Array.isArray(rule.notify))
-              .map((rule) => ({ on: rule.on, notify: rule.notify.filter((item) => typeof item === 'string') }))
+              .map((rule) => {
+                const item: AutomationRule = {
+                  on: rule.on,
+                  notify: rule.notify.filter((entry): entry is string => typeof entry === 'string' && entry.trim() !== ''),
+                };
+                if (rule.enabled === false) item.enabled = false;
+                else if (rule.enabled === true) item.enabled = true;
+                return item;
+              })
               .filter((rule) => rule.on.trim() !== '' && rule.notify.length > 0);
           }
           ctx.graph.automation = auto;
@@ -4066,6 +4329,14 @@ export class WorkspaceStore {
           title: titleText,
           status: statusRaw,
           summary: typeof rawNode.summary === 'string' ? rawNode.summary : undefined,
+          blocker_reason:
+            typeof rawNode.blocker_reason === 'string' || typeof rawNode.blocker_reason === 'number'
+              ? asOptionalText(rawNode.blocker_reason)
+              : null,
+          next_action:
+            typeof rawNode.next_action === 'string' || typeof rawNode.next_action === 'number'
+              ? asOptionalText(rawNode.next_action)
+              : null,
           tags,
           owner_session:
             typeof rawNode.owner_session === 'string'
@@ -4600,6 +4871,27 @@ export class WorkspaceStore {
       state.acl = normalized.config;
       this.emit(state.meta.id, 'acl');
       return { ok: true };
+    });
+  }
+
+  /**
+   * Read the normalized ACL and roles of one board without mutating board
+   * state (beyond the normal lazy `roles.yaml` default). Unknown boards throw
+   * a `BOARD_NOT_FOUND` error.
+   */
+  async getAclState(boardId: string): Promise<{ board_id: string; acl: AclConfig; roles: RolesConfig }> {
+    return this.enqueue(async () => {
+      await this.ensureInternal();
+      await this.ensureRoles();
+      const state = await this.requireBoardState(boardId);
+      const aclText = await this.readText(state.aclRel);
+      const acl = aclText !== null ? parseAclYaml(aclText).config : defaultBoardAcl();
+      const roles = this.roles ?? state.roles ?? defaultRolesConfig();
+      return {
+        board_id: state.meta.id,
+        acl: clone(normalizeAcl(acl).config),
+        roles: clone(normalizeRoles(roles).config),
+      };
     });
   }
 

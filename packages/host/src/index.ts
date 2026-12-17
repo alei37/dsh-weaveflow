@@ -3,7 +3,9 @@
  *
  * Wires the collaboration canvas into DSH:
  *   - HTTP prefix route under `API_PREFIX` (RPC, SSE, asset proxy)
- *   - six `canvas_*` agent tools
+ *   - eight `canvas_*` agent tools (`canvas_list_boards`, `canvas_read`,
+ *     `canvas_create_board`, `canvas_patch`, `canvas_auto_layout`,
+ *     `canvas_propose`, `canvas_note_append`, `canvas_layout_check`)
  *   - `tools/pre-execute` strict-mode frozen-file write guard
  *   - one `WorkspaceStore` + fs watcher per canonical workspace root
  *

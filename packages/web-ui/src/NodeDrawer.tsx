@@ -39,6 +39,7 @@ import {
   IconCopy,
   IconExternal,
   IconFile,
+  IconInfo,
   IconJump,
   IconLink,
   IconLock,
@@ -498,6 +499,9 @@ export function NodeDrawer(props: NodeDrawerProps) {
 
   const raw = detail?.raw ?? null
   const body = detail?.body ?? ''
+  // Optional AI handoff fields on the node summary.
+  const blockerReason = typeof summary.blocker_reason === 'string' ? summary.blocker_reason.trim() : ''
+  const nextAction = typeof summary.next_action === 'string' ? summary.next_action.trim() : ''
   const lines = raw !== null ? raw.split('\n') : []
   const bodyDirty = viewMode === 'edit' && draftBody !== body
   const lineRange: [number, number] | null = lineSel
@@ -1487,6 +1491,26 @@ export function NodeDrawer(props: NodeDrawerProps) {
       </div>
 
       <div className="cc-drawer-body">
+        {blockerReason || nextAction ? (
+          <div className="cc-drawer-handoff" aria-label="协作交接">
+            <div className="cc-drawer-handoff-title">
+              <IconInfo size={12} />
+              协作交接
+            </div>
+            {blockerReason ? (
+              <div className="cc-drawer-handoff-row cc-drawer-handoff-blocker">
+                <span className="cc-drawer-handoff-label">卡点原因</span>
+                <span className="cc-drawer-handoff-text">{blockerReason}</span>
+              </div>
+            ) : null}
+            {nextAction ? (
+              <div className="cc-drawer-handoff-row cc-drawer-handoff-next">
+                <span className="cc-drawer-handoff-label">下一步 / 期望动作</span>
+                <span className="cc-drawer-handoff-text">{nextAction}</span>
+              </div>
+            ) : null}
+          </div>
+        ) : null}
         {detailLoading && !detail ? (
           <div className="cc-drawer-loading">
             <Spinner size={16} /> 正在读取节点…

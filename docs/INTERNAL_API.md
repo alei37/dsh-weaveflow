@@ -186,6 +186,9 @@ export class WorkspaceStore {
   async undoRedo(boardId: string, direction: 'undo' | 'redo', actor: PatchActor): Promise<UndoRedoResult>;
   async getPermissions(boardId: string, sessionId: string): Promise<{ roles: string[]; capabilities: Capability[] }>;
   async setAcl(boardId: string, acl: AclConfig, actor: PatchActor): Promise<{ ok: boolean; error?: CanvasError }>;
+  async getAclState(boardId: string): Promise<{ board_id: string; acl: AclConfig; roles: RolesConfig }>;
+  async refreshWorkspaceBriefing(): Promise<void>; // atomic .dsh-canvas/BRIEFING.md rebuild
+  async flushWorkspaceBriefing(): Promise<void>;   // waits for queued/in-flight auto refresh
   async listAlerts(boardId?: string): Promise<Alert[]>;
   async resolveAlert(boardId: string, alertId: string, action: 'rollback' | 'dismiss', actor: PatchActor): Promise<{ ok: boolean; error?: CanvasError }>;
   async refreshFromDisk(options?: { paths?: string[]; external?: boolean }): Promise<{ changed: boolean; board_ids: string[]; alerts: Alert[] }>;
@@ -198,6 +201,12 @@ export class WorkspaceStore {
   dispose(): void;
 }
 ```
+
+Stage 2 additions: `NodeFrontmatter.blocker_reason?/next_action?`, `ParsedNode.blocker_reason/next_action`
+(string|null), `NodeSummary.blocker_reason?/next_action?`, `add_node.node`/`update_node.patch` same fields,
+`AutomationRule.enabled?` (false skips rule in `runAutomation`; preserved by graph parse + `set_automation`),
+`BRIEFING_REL = '.dsh-canvas/BRIEFING.md'`. `emit()` schedules a coalesced 250ms debounced briefing refresh
+(caught/logged; `flushWorkspaceBriefing()` cancels the timer and awaits in-flight + queued work).
 `PatchOptions.actor` is required. `base_rev` is `options.base_rev`.
 
 ## 2. HTTP API (`packages/host/src/rpc.ts`)
@@ -231,7 +240,16 @@ Responses: `{ ok: true, ... }` / `{ ok: false, error: { code, message, details? 
 - `POST /ticket/revoke` `{ workspace, ticket_id }` → `{ ok }`
 - `POST /alert` `{ workspace, board_id, alert_id, action: 'rollback' | 'dismiss' }`
   → `{ ok, result }`
-- `POST /acl` `{ workspace, board_id, acl }` → `{ ok, result }`
+- `GET /acl?workspace=&board=&sessionId=` → `{ ok, board_id, acl: AclConfig, roles: RolesConfig,
+  sessions: SessionInfo[], my_roles: string[], my_capabilities: string[], auto_grants: AclAutoGrant[] }`
+  (404 `BOARD_NOT_FOUND` for unknown board; session caps via `getSnapshot` best-effort).
+- `POST /acl` legacy `{ workspace, board_id, acl }` → `{ ok, result }` (full object, unchanged).
+  Action form `{ workspace, board_id, sessionId?, action, ... }` → `{ ok, result, acl?, error? }`:
+  `set_mode { mode: open|role_based|strict }` (400 `INVALID_MODE`), `grant_session { session_id, roles? }`
+  (role validated against `roles.roles`; default `worker` else first role; union existing roles;
+  400 `INVALID_ROLE` + `details.available_roles`), `revoke_session { session_id }` (drops binding +
+  matching auto_grants; idempotent), `clear_auto_grants` (empties auto_grants); unknown → 400 `INVALID_ACTION`.
+  All actions write via `store.setAcl(..., actorHuman)` and invalidate frozen cache.
 - `GET /asset/svg?workspace=&path=&sessionId=` → `{ ok, workspace, path, content, size, mtime, hash }`
   (workspace-relative `.svg` only, realpath inside workspace real root; 403
   `ASSET_FORBIDDEN` for traversal/escape/non-svg, 404 `ASSET_NOT_FOUND`).
@@ -298,6 +316,12 @@ Session resolution: client sends `sessionId`; host resolves `cwd` via
   `view="briefing"` and enriches `summary` with `groups`/`notes`;
   `canvas_create_board` wraps `store.createBoardForAgent`; `canvas_auto_layout`
   wraps `store.autoLayout`; `canvas_patch` accepts `auto_layout?: boolean`.
+  Stage 2: `AGENT_OPS` now covers 22 ops: the original 12 plus `remove_node`, `update_group`,
+  `remove_group`, `add_sticky`, `update_sticky`, `remove_sticky`, `detach_artifact`,
+  `pin_artifact`, `set_board_title`, `set_paused`; `add_node.node` / `update_node.patch`
+  accept optional `blocker_reason` / `next_action`; briefing nodes expose both (nullable),
+  reason precedence: waiting_review → next_action, blocker_reason; blocked/failed →
+  blocker_reason, next_action, summary, issue.
   Core: `packages/core/src/arrange.ts` exports grouped ELK
   `computeBoardLayout(graph, layout, opts)` and is subpath-exported as
   `@dsh-weaveflow/core/arrange` (web-ui `layout.ts` re-exports it; do not import
@@ -321,6 +345,22 @@ Session resolution: client sends `sessionId`; host resolves `cwd` via
   (`.cc-status-pop`, `.cc-status-opt`, `.cc-status-pop-note`), gate quick
   actions (`.cc-gate-quick`), micro signals (`.cc-card-signals`);
   `AssignPopover` renders `.cc-preset-chip` for the 4 presets.
+- Stage C1 (visual redesign + list view): `collab.ts` adds `nodeReason`,
+  `dependencyChain`, `filterCounts`, `listViewSections`; `CanvasListView.tsx`
+  shares `filterMatch` / search query via `viewMode: canvas|list`; narrow
+  `cc-filter-btn` + `.cc-filter-pop` at `@container cc-canvas (max-width: 900px)`;
+  `.cc-view-toggle*`; card summary/reason markup and `data-editing`; dependency
+  classes `cc-node-focus/-up/-down/-dep-related/-dep-dim`, edge classes
+  `cc-edge-done/-dep-hot/-dep-dim`, path classes `cc-edge-path-*`; card hover
+  info shows only on genuine `:hover` (280ms delay; never selected/dragging/editing);
+  single shared `light-dark()` token set.
+- Stage C2 (settings + handoff): `CollabSettingsModal.tsx` + `collab-settings.ts`
+  (GET/POST `/acl`, mode switch, session grant/revoke, auto_grants list/clear,
+  `set_automation` auto_advance + per-rule `enabled`); `api.ts` adds `getAcl` /
+  `postAcl` / `AclStateResponse` / `AclMutationResponse`; NodeDrawer renders
+  `.cc-drawer-handoff` with `blocker_reason` / `next_action`; `.cc-modal-backdrop`
+  is `position: absolute` inside `.cc-root` with `.cc-modal` `max-width/height: 100%`
+  so modals stay within narrow sidebar panels.
 - Phase 3 SVG workbench: `SvgEditorModal.tsx` (full-viewport `.cc-svg-editor`
   fixed overlay inside `.cc-root`, z-index 90; inline sanitized SVG DOM,
   layers/inspector/undo/source/save/conflict/AI handoff), pure helpers in

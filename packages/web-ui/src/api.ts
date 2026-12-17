@@ -1,6 +1,9 @@
 /** Typed HTTP client for the `dsh-weaveflow` host plugin routes. */
 import {
   API_PREFIX,
+  type AclAutoGrant,
+  type AclConfig,
+  type AclMode,
   type ActivityEntry,
   type Alert,
   type AssignRequest,
@@ -10,6 +13,7 @@ import {
   type BoardListing,
   type BoardMeta,
   type BoardSnapshot,
+  type Capability,
   type CanvasError,
   type CanvasOp,
   type MarkdownFileListing,
@@ -17,6 +21,7 @@ import {
   type PatchResult,
   type PreviewDecisionResult,
   type ProposalDecisionResult,
+  type RolesConfig,
   type SessionInfo,
 } from '@dsh-weaveflow/core/protocol'
 
@@ -372,4 +377,47 @@ export function saveSvgAsset(input: {
   sessionId?: string
 }): Promise<SaveSvgResult> {
   return request<SaveSvgResult>('/asset/svg', { method: 'POST', body: input, timeoutMs: 60_000 })
+}
+
+/* ------------------------------------------------------------------ */
+/* Collaboration settings (ACL & auto grants)                          */
+/* ------------------------------------------------------------------ */
+
+/** GET /acl — board ACL, role definitions and workspace sessions. */
+export interface AclStateResponse {
+  ok: boolean
+  board_id: string
+  acl: AclConfig
+  roles: RolesConfig
+  sessions: SessionInfo[]
+  my_roles: string[]
+  my_capabilities: Capability[]
+  auto_grants: AclAutoGrant[]
+}
+
+export type AclAction =
+  | { action: 'set_mode'; mode: AclMode }
+  | { action: 'grant_session'; session_id: string; roles: string[] }
+  | { action: 'revoke_session'; session_id: string }
+  | { action: 'clear_auto_grants' }
+
+export type AclPostInput = { workspace: string; board_id: string; sessionId?: string } & AclAction
+
+/** POST /acl — mutation response; `error` may also be nested under `result`. */
+export interface AclMutationResponse {
+  ok: boolean
+  result?: { ok?: boolean; error?: CanvasError } | Record<string, unknown>
+  acl?: AclConfig
+  error?: CanvasError
+}
+
+export function getAcl(workspace: string, board: string, sessionId?: string): Promise<AclStateResponse> {
+  return request<AclStateResponse>('/acl', {
+    params: { workspace, board, sessionId },
+    timeoutMs: 20_000,
+  })
+}
+
+export function postAcl(input: AclPostInput): Promise<AclMutationResponse> {
+  return request<AclMutationResponse>('/acl', { method: 'POST', body: input, timeoutMs: 20_000 })
 }

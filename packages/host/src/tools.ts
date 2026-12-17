@@ -1,7 +1,8 @@
 /**
  * tools.ts — the eight `canvas_*` agent tools (Stage A: briefing view,
- * `canvas_create_board`, `canvas_auto_layout`, schema-described ops and
- * INVALID_OP field hints).
+ * `canvas_create_board`, `canvas_auto_layout`, 22 schema-described high-frequency
+ * CanvasOps and INVALID_OP field hints; Stage 2 adds hand-off fields and more
+ * op branches).
  *
  * Every tool resolves its workspace from the calling agent's
  * `exec.agent.session.header.cwd` and acts as a `session` actor
@@ -174,7 +175,7 @@ function missingOrWrong(
   op: Record<string, any>,
   key: string,
   label: string,
-  kind: 'string' | 'number' | 'object',
+  kind: 'string' | 'number' | 'object' | 'boolean',
   enumValues?: readonly string[],
 ): string | null {
   const value = op[key];
@@ -185,6 +186,7 @@ function missingOrWrong(
     return `字段 ${label} 应为 number`;
   }
   if (kind === 'object' && !isRecord(value)) return `字段 ${label} 应为 object`;
+  if (kind === 'boolean' && typeof value !== 'boolean') return `字段 ${label} 应为 boolean`;
   if (enumValues && typeof value === 'string' && !enumValues.includes(value)) {
     return `字段 ${label} 必须是 ${enumValues.join(' / ')} 之一`;
   }
@@ -202,6 +204,14 @@ const NODE_PROPERTY_SCHEMA: Record<string, unknown> = {
   gate_mode: { type: 'string', description: '审批门模式（如 human / role:<id>）' },
   target_board: { type: 'string', description: 'board_link 目标画板 id' },
   source: { type: 'string', description: '节点 Markdown 源文件（工作区相对路径）' },
+  blocker_reason: {
+    type: ['string', 'null'],
+    description: '阻塞原因（交接字段，可写；null 清除）',
+  },
+  next_action: {
+    type: ['string', 'null'],
+    description: '下一步行动/交接说明（交接字段，可写；null 清除）',
+  },
 };
 
 const NODE_LAYOUT_SCHEMA: Record<string, unknown> = {
@@ -249,7 +259,7 @@ const AGENT_OPS: AgentOpSpec[] = [
     ),
     expectedFields: ['node'],
     fieldHints: {
-      node: 'object：节点定义（建议填 title；可含 id/title/kind/status/summary/tags/owner_session/owner_role/gate_mode/target_board/body/source）',
+      node: 'object：节点定义（建议填 title；可含 id/title/kind/status/summary/tags/owner_session/owner_role/gate_mode/target_board/body/source/blocker_reason/next_action）',
       layout: 'object（可选）：初始位置 {x,y,width,height,group_id}',
     },
     hint: '示例：{"op":"add_node","node":{"title":"调研","kind":"step","status":"ready"},"layout":{"x":80,"y":80}}',
@@ -275,12 +285,32 @@ const AGENT_OPS: AgentOpSpec[] = [
     expectedFields: ['node_id', 'patch'],
     fieldHints: {
       node_id: 'string：目标节点 id',
-      patch: 'object：要修改的字段，可含 title/status/summary/tags/owner_session/owner_role/gate_mode/target_board/kind/source',
+      patch: 'object：要修改的字段，可含 title/status/summary/tags/owner_session/owner_role/gate_mode/target_board/kind/source/blocker_reason/next_action',
     },
     hint: '示例：{"op":"update_node","node_id":"plan","patch":{"status":"running","summary":"进行中"}}',
     validate: (op) =>
       missingOrWrong(op, 'node_id', 'node_id', 'string') ??
       missingOrWrong(op, 'patch', 'patch', 'object'),
+  },
+  {
+    name: 'remove_node',
+    description: '删除节点及其关联连线（可选删除节点文件）',
+    schema: opBranch(
+      'remove_node',
+      '删除节点及其关联连线',
+      {
+        node_id: { type: 'string', description: '要删除的节点 id' },
+        delete_file: { type: 'boolean', description: '是否同时删除 nodes/<id>.md（默认 true）' },
+      },
+      ['node_id'],
+    ),
+    expectedFields: ['node_id'],
+    fieldHints: {
+      node_id: 'string：要删除的节点 id',
+      delete_file: 'boolean（可选）：是否同时删除节点 Markdown 文件，默认 true',
+    },
+    hint: '示例：{"op":"remove_node","node_id":"plan","delete_file":true}',
+    validate: (op) => missingOrWrong(op, 'node_id', 'node_id', 'string'),
   },
   {
     name: 'update_node_body',
@@ -412,6 +442,42 @@ const AGENT_OPS: AgentOpSpec[] = [
     validate: (op) => missingOrWrong(op, 'edge_id', 'edge_id', 'string'),
   },
   {
+    name: 'set_board_title',
+    description: '重命名画板标题',
+    schema: opBranch(
+      'set_board_title',
+      '重命名画板标题',
+      {
+        title: { type: 'string', description: '新的画板标题' },
+      },
+      ['title'],
+    ),
+    expectedFields: ['title'],
+    fieldHints: { title: 'string：新的画板标题（非空）' },
+    hint: '示例：{"op":"set_board_title","title":"发布流程 v2"}',
+    validate: (op) => {
+      const issue = missingOrWrong(op, 'title', 'title', 'string');
+      if (issue) return issue;
+      return typeof op.title === 'string' && op.title.trim() === '' ? '字段 title 不能为空' : null;
+    },
+  },
+  {
+    name: 'set_paused',
+    description: '暂停或恢复画板自动推进',
+    schema: opBranch(
+      'set_paused',
+      '暂停或恢复画板自动推进',
+      {
+        paused: { type: 'boolean', description: 'true 暂停自动推进；false 恢复' },
+      },
+      ['paused'],
+    ),
+    expectedFields: ['paused'],
+    fieldHints: { paused: 'boolean：true 暂停画板自动推进；false 恢复' },
+    hint: '示例：{"op":"set_paused","paused":true}',
+    validate: (op) => missingOrWrong(op, 'paused', 'paused', 'boolean'),
+  },
+  {
     name: 'add_group',
     description: '新增分组',
     schema: opBranch(
@@ -444,6 +510,59 @@ const AGENT_OPS: AgentOpSpec[] = [
     validate: (op) => missingOrWrong(op, 'group', 'group', 'object'),
   },
   {
+    name: 'update_group',
+    description: '修改分组属性（名称/位置/尺寸/折叠/颜色）',
+    schema: opBranch(
+      'update_group',
+      '修改分组属性',
+      {
+        group_id: { type: 'string', description: '分组 id' },
+        patch: {
+          type: 'object',
+          properties: {
+            label: { type: 'string', description: '分组名称' },
+            x: { type: 'number', description: 'X 坐标（像素）' },
+            y: { type: 'number', description: 'Y 坐标（像素）' },
+            width: { type: 'number', description: '宽度' },
+            height: { type: 'number', description: '高度' },
+            collapsed: { type: 'boolean', description: '是否折叠' },
+            color: { type: ['string', 'null'], description: '分组颜色' },
+            frozen: { type: 'boolean', description: '是否冻结（仅人类可修改）' },
+            frozen_by: { type: ['string', 'null'], description: '冻结人（仅人类可修改）' },
+          },
+          additionalProperties: true,
+          description: '要修改的分组字段',
+        },
+      },
+      ['group_id', 'patch'],
+    ),
+    expectedFields: ['group_id', 'patch'],
+    fieldHints: {
+      group_id: 'string：分组 id',
+      patch: 'object：可修改 label/x/y/width/height/collapsed/color（frozen/frozen_by 仅人类可修改）',
+    },
+    hint: '示例：{"op":"update_group","group_id":"grp_stage1","patch":{"label":"阶段一","collapsed":false}}',
+    validate: (op) =>
+      missingOrWrong(op, 'group_id', 'group_id', 'string') ??
+      missingOrWrong(op, 'patch', 'patch', 'object'),
+  },
+  {
+    name: 'remove_group',
+    description: '删除分组（组内节点移出分组，不删除节点）',
+    schema: opBranch(
+      'remove_group',
+      '删除分组',
+      {
+        group_id: { type: 'string', description: '要删除的分组 id' },
+      },
+      ['group_id'],
+    ),
+    expectedFields: ['group_id'],
+    fieldHints: { group_id: 'string：要删除的分组 id' },
+    hint: '示例：{"op":"remove_group","group_id":"grp_stage1"}',
+    validate: (op) => missingOrWrong(op, 'group_id', 'group_id', 'string'),
+  },
+  {
     name: 'set_node_layout',
     description: '调整节点位置/尺寸/所属分组',
     schema: opBranch(
@@ -469,6 +588,87 @@ const AGENT_OPS: AgentOpSpec[] = [
     validate: (op) =>
       missingOrWrong(op, 'node_id', 'node_id', 'string') ??
       missingOrWrong(op, 'patch', 'patch', 'object'),
+  },
+  {
+    name: 'add_sticky',
+    description: '新增便签（画布笔记）',
+    schema: opBranch(
+      'add_sticky',
+      '新增便签',
+      {
+        note: {
+          type: 'object',
+          properties: {
+            id: { type: 'string', description: '便签 id（可选，缺省自动生成 note_N）' },
+            text: { type: 'string', description: '便签正文' },
+            x: { type: 'number' },
+            y: { type: 'number' },
+            width: { type: 'number' },
+            height: { type: 'number' },
+            color: { type: ['string', 'null'], description: '便签颜色' },
+          },
+          additionalProperties: true,
+          description: '便签定义',
+        },
+      },
+      ['note'],
+    ),
+    expectedFields: ['note'],
+    fieldHints: {
+      note: 'object：便签定义，可含 id/text/x/y/width/height/color',
+    },
+    hint: '示例：{"op":"add_sticky","note":{"id":"s1","text":"注意验收标准","x":900,"y":120,"width":220,"height":120}}',
+    validate: (op) => missingOrWrong(op, 'note', 'note', 'object'),
+  },
+  {
+    name: 'update_sticky',
+    description: '修改便签正文/位置/尺寸/颜色',
+    schema: opBranch(
+      'update_sticky',
+      '修改便签属性',
+      {
+        note_id: { type: 'string', description: '便签 id' },
+        patch: {
+          type: 'object',
+          properties: {
+            text: { type: 'string', description: '便签正文' },
+            x: { type: 'number' },
+            y: { type: 'number' },
+            width: { type: 'number' },
+            height: { type: 'number' },
+            color: { type: ['string', 'null'], description: '便签颜色' },
+          },
+          additionalProperties: true,
+          description: '要修改的便签字段',
+        },
+      },
+      ['note_id', 'patch'],
+    ),
+    expectedFields: ['note_id', 'patch'],
+    fieldHints: {
+      note_id: 'string：便签 id',
+      patch: 'object：可修改 text/x/y/width/height/color',
+    },
+    hint: '示例：{"op":"update_sticky","note_id":"s1","patch":{"text":"更新说明"}}',
+    validate: (op) =>
+      missingOrWrong(op, 'note_id', 'note_id', 'string') ??
+      missingOrWrong(op, 'patch', 'patch', 'object'),
+  },
+  {
+    name: 'remove_sticky',
+    description: '删除便签',
+    schema: opBranch(
+      'remove_sticky',
+      '删除便签',
+      {
+        note_id: { type: 'string', description: '要删除的便签 id' },
+      },
+      ['note_id'],
+    ),
+    expectedFields: ['note_id'],
+    fieldHints: { note_id: 'string：要删除的便签 id' },
+    hint: '示例：{"op":"remove_sticky","note_id":"s1"}',
+    validate: (op) => missingOrWrong(op, 'note_id', 'note_id', 'string'),
   },
   {
     name: 'attach_artifact',
@@ -504,6 +704,50 @@ const AGENT_OPS: AgentOpSpec[] = [
       missingOrWrong(op, 'node_id', 'node_id', 'string') ??
       missingOrWrong(op, 'output', 'output', 'object') ??
       missingOrWrong(op.output, 'path', 'output.path', 'string'),
+  },
+  {
+    name: 'detach_artifact',
+    description: '解除节点与产出文件的关联（从 frontmatter outputs 移除）',
+    schema: opBranch(
+      'detach_artifact',
+      '解除节点产出关联',
+      {
+        node_id: { type: 'string', description: '节点 id' },
+        output_id: { type: 'string', description: '要移除的产出 id' },
+      },
+      ['node_id', 'output_id'],
+    ),
+    expectedFields: ['node_id', 'output_id'],
+    fieldHints: {
+      node_id: 'string：节点 id',
+      output_id: 'string：要移除的产出 id（outputs 中的 id）',
+    },
+    hint: '示例：{"op":"detach_artifact","node_id":"plan","output_id":"plan_md"}',
+    validate: (op) =>
+      missingOrWrong(op, 'node_id', 'node_id', 'string') ??
+      missingOrWrong(op, 'output_id', 'output_id', 'string'),
+  },
+  {
+    name: 'pin_artifact',
+    description: '置顶节点产出文件（列表排到最前，pinned=true）',
+    schema: opBranch(
+      'pin_artifact',
+      '置顶节点产出',
+      {
+        node_id: { type: 'string', description: '节点 id' },
+        output_id: { type: 'string', description: '要置顶的产出 id' },
+      },
+      ['node_id', 'output_id'],
+    ),
+    expectedFields: ['node_id', 'output_id'],
+    fieldHints: {
+      node_id: 'string：节点 id',
+      output_id: 'string：要置顶的产出 id（outputs 中的 id）',
+    },
+    hint: '示例：{"op":"pin_artifact","node_id":"plan","output_id":"plan_md"}',
+    validate: (op) =>
+      missingOrWrong(op, 'node_id', 'node_id', 'string') ??
+      missingOrWrong(op, 'output_id', 'output_id', 'string'),
   },
   {
     name: 'append_directive',
@@ -560,7 +804,7 @@ const OP_ITEMS_SCHEMA = {
   properties: { op: { type: 'string' } },
   required: ['op'],
   description:
-    '单个 CanvasOp：必须是带 op 字符串的对象；oneOf 列出 12 种常用操作的精确字段结构（按 op 选择对应分支）。核心的其他操作仍可在运行时提交。',
+    '单个 CanvasOp：必须是带 op 字符串的对象；oneOf 列出 22 种常用操作的精确字段结构（按 op 选择对应分支）。核心的其他操作仍可在运行时提交。',
   oneOf: AGENT_OPS.map((spec) => spec.schema),
 };
 
@@ -569,7 +813,7 @@ type AgentOpCheck =
   | { kind: 'INVALID_OP'; error: CanvasError }
   | null;
 
-/** Validate the 12 schema-described ops before calling the store. */
+/** Validate the 22 schema-described ops before calling the store. */
 function validateAgentOps(ops: unknown[]): AgentOpCheck {
   for (let index = 0; index < ops.length; index += 1) {
     const raw = ops[index];
@@ -635,7 +879,7 @@ function enrichInvalidOpError(error: CanvasError, ops: unknown[]): CanvasError {
     details.hint = spec
       ? spec.hint
       : opName
-        ? `未知操作「${opName}」；可用操作见 canvas_patch 的 ops.items.oneOf（12 种常用操作）`
+        ? `未知操作「${opName}」；可用操作见 canvas_patch 的 ops.items.oneOf（22 种常用操作）`
         : '请检查 ops 中每个操作的 op 名称与必填字段（见 canvas_patch 的 ops.items.oneOf）';
   }
   return { ...error, details };
@@ -776,10 +1020,19 @@ function compactStickyNotes(snapshot: BoardSnapshot) {
 }
 
 function briefingReason(node: NodeSummary): string {
-  const reviewText = node.review && typeof node.review.text === 'string' ? node.review.text.trim() : '';
-  if (reviewText) return truncate(reviewText, 300);
+  const blocker = typeof node.blocker_reason === 'string' ? node.blocker_reason.trim() : '';
+  const next = typeof node.next_action === 'string' ? node.next_action.trim() : '';
+  if (node.status === 'waiting_review') {
+    if (next) return truncate(next, 300);
+    if (blocker) return truncate(blocker, 300);
+  } else if (node.status === 'blocked' || node.status === 'failed') {
+    if (blocker) return truncate(blocker, 300);
+    if (next) return truncate(next, 300);
+  }
   const summary = typeof node.summary === 'string' ? node.summary.trim() : '';
   if (summary) return truncate(summary, 300);
+  const reviewText = node.review && typeof node.review.text === 'string' ? node.review.text.trim() : '';
+  if (reviewText) return truncate(reviewText, 300);
   const issue = node.issues?.[0]?.message;
   if (typeof issue === 'string' && issue.trim()) return truncate(issue.trim(), 300);
   return `状态为 ${node.status}，未填写原因`;
@@ -794,6 +1047,9 @@ function briefingNode(node: NodeSummary) {
     owner_session: node.owner_session ?? null,
     owner_role: node.owner_role ?? null,
     group_id: node.group_id ?? null,
+    source: node.source,
+    blocker_reason: node.blocker_reason ?? null,
+    next_action: node.next_action ?? null,
     ...(node.summary ? { summary: truncate(node.summary, 240) } : {}),
     ...(node.gate_mode ? { gate_mode: node.gate_mode } : {}),
     ...(node.tags && node.tags.length > 0 ? { tags: node.tags } : {}),
@@ -807,7 +1063,10 @@ function briefingProblemNode(node: NodeSummary) {
     kind: node.kind,
     status: node.status,
     owner_session: node.owner_session ?? null,
+    source: node.source,
     reason: briefingReason(node),
+    blocker_reason: node.blocker_reason ?? null,
+    next_action: node.next_action ?? null,
   };
 }
 
@@ -1506,7 +1765,7 @@ const READ_PARAMS = {
       type: 'string',
       enum: ['briefing', 'summary', 'subgraph', 'node_detail', 'layout', 'proposals'],
       description:
-        '视图：briefing=态势简报（进度、可执行 ready、阻塞/失败原因、待审批门、待审提议/预览数、最近 10 条变更）；summary=紧凑拓扑（节点/边/分组进度/便签，无坐标）；subgraph=某节点邻域（需 node_id/depth）；node_detail=节点正文+批注+产出清单（需 node_id）；layout=坐标与分组；proposals=待审提议与预览',
+        '视图：briefing=态势简报（进度、可执行 ready、阻塞/失败原因+交接字段 blocker_reason/next_action、待审批门、待审提议/预览数、最近 10 条变更）；summary=紧凑拓扑（节点/边/分组进度/便签，无坐标）；subgraph=某节点邻域（需 node_id/depth）；node_detail=节点正文+批注+产出清单（需 node_id）；layout=坐标与分组；proposals=待审提议与预览',
     },
     board_id: { type: 'string', description: '画板 id；省略则使用默认画板' },
     node_id: { type: 'string', description: 'subgraph / node_detail 视图必填' },
@@ -1525,7 +1784,7 @@ const PATCH_PARAMS = {
       type: 'array',
       items: OP_ITEMS_SCHEMA,
       description:
-        '声明式操作数组（CanvasOp）。oneOf 精确列出 12 种高频操作：add_node / update_node / update_node_body / replace_node_lines / add_edge / update_edge / remove_edge / add_group / set_node_layout / attach_artifact / append_directive / gate_decision；冻结/解冻仅人类可在画布上操作，不提供给 Agent 工具。',
+        '声明式操作数组（CanvasOp）。oneOf 精确列出 22 种高频操作：add_node / update_node / remove_node / update_node_body / replace_node_lines / add_edge / update_edge / remove_edge / set_board_title / set_paused / add_group / update_group / remove_group / set_node_layout / add_sticky / update_sticky / remove_sticky / attach_artifact / detach_artifact / pin_artifact / append_directive / gate_decision；冻结/解冻仅人类可在画布上操作，不提供给 Agent 工具。',
     },
     ticket_id: { type: 'string', description: '人类指派签发的一次性票据 id；修改必须落在票据范围内' },
     auto_layout: {
@@ -1546,7 +1805,7 @@ const PROPOSE_PARAMS = {
     ops: {
       type: 'array',
       items: OP_ITEMS_SCHEMA,
-      description: '同 canvas_patch 的 ops 数组（oneOf 列出 12 种高频操作结构）',
+      description: '同 canvas_patch 的 ops 数组（oneOf 列出 22 种高频操作结构）',
     },
     base_rev: { type: 'number', description: '读取时的画板 rev（可选）' },
   },
@@ -1637,7 +1896,7 @@ export function registerAgentTools(deps: {
       name: 'canvas_read',
       definition: makeTool(
         'canvas_read',
-        '分层读取协作画布（避免上下文爆炸）；先用 canvas_list_boards 确认画板，读取后按需用 canvas_patch / canvas_note_append / canvas_propose：view=briefing 返回行动导向态势简报（进度、ready 可执行节点含 owner_session、阻塞/失败原因、waiting_review 待审批门、待审提议/预览数、最近 10 条 ops.jsonl 变更摘要）；view=summary 返回紧凑拓扑、分组进度（id/label/collapsed/frozen/member_count/done_count）与便签（id/text），不含坐标与正文；subgraph 节点邻域；node_detail 读取节点正文/front matter/批注/指令/产出（修改前先读它）；layout 返回坐标/分组；proposals 返回待审提议与预览。先 briefing/summary 定位，再按需 node_detail。',
+        '分层读取协作画布（避免上下文爆炸）；先用 canvas_list_boards 确认画板，读取后按需用 canvas_patch / canvas_note_append / canvas_propose：view=briefing 返回行动导向态势简报（进度、ready 可执行节点含 owner_session、阻塞/失败原因与交接字段 blocker_reason/next_action、waiting_review 待审批门、待审提议/预览数、最近 10 条 ops.jsonl 变更摘要；blocker_reason/next_action 可通过 canvas_patch 的 add_node/update_node 写入）；view=summary 返回紧凑拓扑、分组进度（id/label/collapsed/frozen/member_count/done_count）与便签（id/text），不含坐标与正文；subgraph 节点邻域；node_detail 读取节点正文/front matter/批注/指令/产出（修改前先读它）；layout 返回坐标/分组；proposals 返回待审提议与预览。先 briefing/summary 定位，再按需 node_detail。',
         READ_PARAMS,
         (args, exec) => readTool(registry, args, exec),
       ),
@@ -1655,7 +1914,7 @@ export function registerAgentTools(deps: {
       name: 'canvas_patch',
       definition: makeTool(
         'canvas_patch',
-        '用声明式操作修改协作画布（节点属性/正文、连线、分组、布局、产出物、指令、审批门）。ops 的 oneOf 列出 12 种高频操作的精确字段；结构不合法会返回 INVALID_OP 并在 error.details 给出 op_index / expected_fields / field_hints。必须带 base_rev 做并发校验；批量增删节点/连线后建议传 auto_layout=true（或随后调用 canvas_auto_layout）自动整理整板；带 ticket_id 时修改必须严格落在票据范围且不能同时自动排版。不要直接编辑节点的 .md 文件；冻结/解冻仅由人类在画布上操作。',
+        '用声明式操作修改协作画布（节点属性/正文/交接字段 blocker_reason/next_action、连线、分组、布局、便签、产出物、指令、审批门、画板标题/暂停）。ops 的 oneOf 列出 22 种高频操作的精确字段：add_node / update_node / remove_node / update_node_body / replace_node_lines / add_edge / update_edge / remove_edge / set_board_title / set_paused / add_group / update_group / remove_group / set_node_layout / add_sticky / update_sticky / remove_sticky / attach_artifact / detach_artifact / pin_artifact / append_directive / gate_decision；结构不合法会返回 INVALID_OP 并在 error.details 给出 op_index / expected_fields / field_hints。必须带 base_rev 做并发校验；批量增删节点/连线后建议传 auto_layout=true（或随后调用 canvas_auto_layout）自动整理整板；带 ticket_id 时修改必须严格落在票据范围且不能同时自动排版。不要直接编辑节点的 .md 文件；冻结/解冻仅由人类在画布上操作。',
         PATCH_PARAMS,
         (args, exec) => patchTool(registry, args, exec),
       ),
@@ -1673,7 +1932,7 @@ export function registerAgentTools(deps: {
       name: 'canvas_propose',
       definition: makeTool(
         'canvas_propose',
-        '提交一组带理由的变更提议，等待人类在画布上审批（once / grant / reject）。只读会话也可使用；当缺少 topology.write 或希望人类先确认较大结构改动时，用它代替 canvas_patch。ops 使用与 canvas_patch 相同的 oneOf 结构（12 种高频操作），结构不合法同样返回 INVALID_OP 与字段提示。',
+        '提交一组带理由的变更提议，等待人类在画布上审批（once / grant / reject）。只读会话也可使用；当缺少 topology.write 或希望人类先确认较大结构改动时，用它代替 canvas_patch。ops 使用与 canvas_patch 相同的 oneOf 结构（22 种高频操作：add_node / update_node / remove_node / update_node_body / replace_node_lines / add_edge / update_edge / remove_edge / set_board_title / set_paused / add_group / update_group / remove_group / set_node_layout / add_sticky / update_sticky / remove_sticky / attach_artifact / detach_artifact / pin_artifact / append_directive / gate_decision），结构不合法同样返回 INVALID_OP 与字段提示。',
         PROPOSE_PARAMS,
         (args, exec) => proposeTool(registry, args, exec),
       ),
