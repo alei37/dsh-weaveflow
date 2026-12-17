@@ -14,6 +14,7 @@ import {
   type ReferenceSpec,
 } from '@dsh-weaveflow/core/protocol'
 import { NodeDrawer } from './NodeDrawer'
+import { CanvasListView } from './CanvasListView'
 import {
   SvgEditorModal,
   type SvgEditorAssignPayload,
@@ -36,10 +37,13 @@ import {
   IconActivity,
   IconAlert,
   IconAt,
+  IconCanvas,
   IconChevronDown,
   IconEye,
   IconEyeOff,
+  IconFilter,
   IconInfo,
+  IconList,
   IconMessage,
   IconMore,
   IconPause,
@@ -67,6 +71,7 @@ import {
   activityActorLabel,
   activityNodeTarget,
   boardProgress,
+  filterCounts,
   formatActivityTime,
   searchBoard,
   statusFilterMatch,
@@ -173,6 +178,8 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
   const phaseFocusRef = useRef<((groupId: string) => void) | null>(null)
   const focusNodeRef = useRef<CanvasFocusHandler | null>(null)
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all')
+  const [viewMode, setViewMode] = useState<'canvas' | 'list'>('canvas')
+  const [filterMenuOpen, setFilterMenuOpen] = useState(false)
   const [searchOpen, setSearchOpen] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
   const [searchIndex, setSearchIndex] = useState(0)
@@ -196,6 +203,8 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
   const phases = useMemo(() => computePhases(snap), [snap])
   const progress = useMemo(() => boardProgress(snap), [snap])
   const filterMatch = useMemo(() => statusFilterMatch(snap, statusFilter), [snap, statusFilter])
+  const filterCountMap = useMemo(() => filterCounts(snap), [snap])
+  const activeFilterMeta = STATUS_FILTERS.find((filter) => filter.id === statusFilter) ?? STATUS_FILTERS[0]!
   const searchHits = useMemo(
     () => (searchOpen ? searchBoard(snap, searchQuery, { limit: 12 }) : []),
     [searchOpen, snap, searchQuery],
@@ -225,6 +234,7 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
     setActivityEntries([])
     setActivityError(null)
     setActivityLoading(false)
+    setFilterMenuOpen(false)
     setStatusFilter('all')
   }, [state.activeBoardId])
 
@@ -481,16 +491,71 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
     setBoardMenuOpen(false)
     setTopMenuOpen(false)
     setActivityOpen(false)
+    setFilterMenuOpen(false)
     setSearchOpen(true)
     setSearchIndex(0)
   }, [])
 
-  const selectSearchHit = useCallback((hit: SearchHit) => {
-    focusNodeRef.current?.({ kind: hit.kind, id: hit.id })
+  const selectSearchHit = useCallback(
+    (hit: SearchHit) => {
+      if (viewMode === 'list') {
+        setSearchOpen(false)
+        setSearchIndex(0)
+        if (hit.kind === 'node') {
+          setDrawerNodeId(hit.id)
+          return
+        }
+        setSearchQuery('')
+        setViewMode('canvas')
+        window.setTimeout(() => focusNodeRef.current?.({ kind: 'sticky', id: hit.id }), 90)
+        return
+      }
+      focusNodeRef.current?.({ kind: hit.kind, id: hit.id })
+      setSearchOpen(false)
+      setSearchQuery('')
+      setSearchIndex(0)
+    },
+    [viewMode],
+  )
+
+  const switchView = useCallback((next: 'canvas' | 'list') => {
+    setViewMode(next)
     setSearchOpen(false)
-    setSearchQuery('')
-    setSearchIndex(0)
+    setActivityOpen(false)
+    setFilterMenuOpen(false)
+    setBoardMenuOpen(false)
+    setTopMenuOpen(false)
   }, [])
+
+  const locateFromList = useCallback((nodeId: string) => {
+    setViewMode('canvas')
+    window.setTimeout(() => focusNodeRef.current?.({ kind: 'node', id: nodeId }), 90)
+  }, [])
+
+  const gateDecisionFromList = useCallback(
+    (nodeId: string, decision: 'approve' | 'reject') => {
+      const current = snapRef.current
+      if (!current) return
+      const node = current.nodes.find((item) => item.id === nodeId)
+      if (!node || node.frozen) return
+      if (decision === 'approve') {
+        void store.patch([{ op: 'gate_decision', node_id: nodeId, decision: 'approve' }], {
+          successToast: '审批门已通过',
+        })
+        return
+      }
+      setConfirmRequest({
+        title: `驳回审批门「${node.title || nodeId}」？`,
+        message: '驳回将记录审批结论并通知相关会话。',
+        confirmLabel: '驳回',
+        danger: true,
+        run: async () => {
+          await store.patch([{ op: 'gate_decision', node_id: nodeId, decision: 'reject' }])
+        },
+      })
+    },
+    [store],
+  )
 
   const handleSearchKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
     if (event.key === 'ArrowDown') {
@@ -567,6 +632,10 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
           setActivityOpen(false)
           return
         }
+        if (filterMenuOpen) {
+          setFilterMenuOpen(false)
+          return
+        }
         if (hasOpenModal()) return
         if (topMenuOpen) {
           setTopMenuOpen(false)
@@ -612,12 +681,12 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [store, boardMenuId, boardMenuOpen, topMenuOpen, drawerNodeId, searchOpen, activityOpen, openSearch])
+  }, [store, boardMenuId, boardMenuOpen, topMenuOpen, drawerNodeId, searchOpen, activityOpen, filterMenuOpen, openSearch])
 
   /* ------------------------ board menu click-away ----------------------- */
 
   useEffect(() => {
-    if (!boardMenuId && !boardMenuOpen && !topMenuOpen && !activityOpen && !searchOpen) return
+    if (!boardMenuId && !boardMenuOpen && !topMenuOpen && !activityOpen && !searchOpen && !filterMenuOpen) return
     const onDown = (event: MouseEvent) => {
       const target = event.target as Element | null
       const closest = (selector: string): boolean =>
@@ -627,10 +696,11 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
       if (boardMenuId && !closest('.cc-board-option-menu')) setBoardMenuId(null)
       if (activityOpen && !closest('.cc-activity-pop') && !closest('.cc-activity-btn')) setActivityOpen(false)
       if (searchOpen && !closest('.cc-search-pop') && !closest('.cc-search-btn')) setSearchOpen(false)
+      if (filterMenuOpen && !closest('.cc-filter-pop') && !closest('.cc-filter-btn')) setFilterMenuOpen(false)
     }
     document.addEventListener('mousedown', onDown, true)
     return () => document.removeEventListener('mousedown', onDown, true)
-  }, [boardMenuId, boardMenuOpen, topMenuOpen, activityOpen, searchOpen])
+  }, [boardMenuId, boardMenuOpen, topMenuOpen, activityOpen, searchOpen, filterMenuOpen])
 
   /* ------------------------------- helpers ----------------------------- */
 
@@ -1092,7 +1162,67 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
               )
             })}
           </div>
+          <button
+            type="button"
+            className={cn(
+              'cc-filter-btn',
+              statusFilter !== 'all' && 'cc-filter-btn-active',
+              filterMenuOpen && 'cc-filter-btn-open',
+            )}
+            disabled={!snap}
+            aria-haspopup="dialog"
+            aria-expanded={filterMenuOpen}
+            aria-label={`筛选：${activeFilterMeta.label}`}
+            title="按状态与告警筛选"
+            onClick={() => {
+              setFilterMenuOpen((open) => !open)
+              setSearchOpen(false)
+              setActivityOpen(false)
+            }}
+          >
+            <IconFilter size={14} />
+            <span className="cc-filter-btn-label">{statusFilter === 'all' ? '筛选' : activeFilterMeta.label}</span>
+            {filterMatch.active ? (
+              <span className="cc-filter-badge" aria-label={`${filterMatch.nodeIds.size} 个匹配节点`}>
+                {filterMatch.nodeIds.size}
+              </span>
+            ) : null}
+          </button>
         </div>
+
+        {filterMenuOpen ? (
+          <div
+            className="cc-filter-pop"
+            role="dialog"
+            aria-label="状态与告警筛选"
+            onMouseDown={(event) => event.stopPropagation()}
+          >
+            <div className="cc-filter-pop-head">
+              <span>状态与告警筛选</span>
+              <span className="cc-filter-pop-total">{snap?.nodes.length ?? 0} 节点</span>
+            </div>
+            {STATUS_FILTERS.map((filter) => {
+              const active = statusFilter === filter.id
+              return (
+                <button
+                  key={filter.id}
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={active}
+                  className={cn('cc-filter-option', active && 'cc-filter-option-active')}
+                  title={filter.title}
+                  onClick={() => {
+                    setStatusFilter(filter.id)
+                    setFilterMenuOpen(false)
+                  }}
+                >
+                  <span className="cc-filter-option-label">{filter.label}</span>
+                  <span className="cc-filter-option-count">{filterCountMap[filter.id]}</span>
+                </button>
+              )
+            })}
+          </div>
+        ) : null}
 
         <div className="cc-topbar-right">
           <span
@@ -1124,6 +1254,30 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
             ))}
           </div>
 
+          <div className="cc-view-toggle" role="tablist" aria-label="画布与清单视图切换">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={viewMode === 'canvas'}
+              className={cn('cc-view-toggle-btn', viewMode === 'canvas' && 'cc-view-toggle-btn-active')}
+              title="画布视图"
+              onClick={() => switchView('canvas')}
+            >
+              <IconCanvas size={14} />
+              <span>画布</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={viewMode === 'list'}
+              className={cn('cc-view-toggle-btn', viewMode === 'list' && 'cc-view-toggle-btn-active')}
+              title="清单 / 概览视图（共享当前筛选与搜索）"
+              onClick={() => switchView('list')}
+            >
+              <IconList size={14} />
+              <span>清单</span>
+            </button>
+          </div>
           <button
             type="button"
             className={cn('cc-top-btn cc-top-icon', 'cc-search-btn', searchOpen && 'cc-top-btn-on')}
@@ -1151,6 +1305,7 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
               setBoardMenuOpen(false)
               setTopMenuOpen(false)
               setSearchOpen(false)
+              setFilterMenuOpen(false)
               setActivityOpen((open) => !open)
             }}
           >
@@ -1392,27 +1547,42 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
 
       {snap ? (
         <div className="cc-canvas-area">
-          <ErrorBoundary title="画布渲染出错">
-            <React.Suspense
-              fallback={
-                <div className="cc-canvas-loading">
-                  <Spinner size={18} />
-                  <span>正在载入画布…</span>
-                </div>
-              }
-            >
-              <LazyCanvasBoard
-                store={store}
-                state={state}
-                sessionId={sessionId}
-                panel={panelApi}
-                ghostPreview={ghostPreview}
-                overlayOpen={Boolean(drawerNodeId || proposalsOpen || previewSheet)}
-                phaseFocusRef={phaseFocusRef}
-                focusNodeRef={focusNodeRef}
+          <ErrorBoundary title={viewMode === 'list' ? '清单视图渲染出错' : '画布渲染出错'}>
+            {viewMode === 'list' ? (
+              <CanvasListView
+                snapshot={snap}
                 filterMatch={filterMatch}
+                query={searchQuery}
+                onOpenNode={(nodeId) => setDrawerNodeId(nodeId)}
+                onLocateNode={locateFromList}
+                onGateDecision={gateDecisionFromList}
+                onClearQuery={() => {
+                  setSearchQuery('')
+                  setSearchIndex(0)
+                }}
               />
-            </React.Suspense>
+            ) : (
+              <React.Suspense
+                fallback={
+                  <div className="cc-canvas-loading">
+                    <Spinner size={18} />
+                    <span>正在载入画布…</span>
+                  </div>
+                }
+              >
+                <LazyCanvasBoard
+                  store={store}
+                  state={state}
+                  sessionId={sessionId}
+                  panel={panelApi}
+                  ghostPreview={ghostPreview}
+                  overlayOpen={Boolean(drawerNodeId || proposalsOpen || previewSheet)}
+                  phaseFocusRef={phaseFocusRef}
+                  focusNodeRef={focusNodeRef}
+                  filterMatch={filterMatch}
+                />
+              </React.Suspense>
+            )}
           </ErrorBoundary>
 
           {drawerNodeId ? (

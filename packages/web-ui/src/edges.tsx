@@ -116,6 +116,9 @@ export const CanvasEdge = memo(function CanvasEdge(props: EdgeProps) {
           `cc-edge-path-${edgeType}`,
           broken && 'cc-edge-path-broken',
           ghost && 'cc-edge-path-ghost',
+          data.done && 'cc-edge-path-done',
+          data.depState === 'hot' && 'cc-edge-path-dep-hot',
+          data.depState === 'dim' && 'cc-edge-path-dep-dim',
           props.selected && 'cc-edge-path-selected',
         )}
         style={{
@@ -129,6 +132,9 @@ export const CanvasEdge = memo(function CanvasEdge(props: EdgeProps) {
             className={cn(
               'cc-edge-label-wrap',
               ghost && 'cc-edge-label-wrap-ghost',
+              data.done && 'cc-edge-label-wrap-done',
+              data.depState === 'hot' && 'cc-edge-label-wrap-hot',
+              data.depState === 'dim' && 'cc-edge-label-wrap-dim',
               props.selected && 'cc-edge-label-wrap-selected',
             )}
             style={{ transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY}px)` }}

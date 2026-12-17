@@ -414,6 +414,45 @@ export function IconActivity(props: IconProps) {
   )
 }
 
+
+export function IconFilter(props: IconProps) {
+  return (
+    <Glyph {...props}>
+      <path d="M4 5h16l-6.2 7.3V19l-3.6-1.8v-4.9z" />
+    </Glyph>
+  )
+}
+
+export function IconList(props: IconProps) {
+  return (
+    <Glyph {...props}>
+      <path d="M8 6h12M8 12h12M8 18h12" />
+      <circle cx="4" cy="6" r="1" fill="currentColor" stroke="none" />
+      <circle cx="4" cy="12" r="1" fill="currentColor" stroke="none" />
+      <circle cx="4" cy="18" r="1" fill="currentColor" stroke="none" />
+    </Glyph>
+  )
+}
+
+export function IconCanvas(props: IconProps) {
+  return (
+    <Glyph {...props}>
+      <rect x="3" y="4" width="8" height="6" rx="1.5" />
+      <rect x="13" y="4" width="8" height="6" rx="1.5" />
+      <rect x="7" y="14" width="10" height="6" rx="1.5" />
+    </Glyph>
+  )
+}
+
+export function IconSettings(props: IconProps) {
+  return (
+    <Glyph {...props}>
+      <circle cx="12" cy="12" r="3" />
+      <path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3h.1a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9v.1a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" />
+    </Glyph>
+  )
+}
+
 export function IconFile(props: IconProps) {
   return (
     <Glyph {...props}>

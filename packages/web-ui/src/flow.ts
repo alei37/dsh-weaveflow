@@ -19,7 +19,7 @@ import type {
 import type { Lens } from './store'
 import { ownerColor, ownerLabel } from './util'
 import { planEdgeRoute, type PortSide, type RoutingRect } from './routing'
-import { isNodeActiveRunning } from './collab'
+import { isNodeActiveRunning, nodeReason, type DependencyChain, type NodeReason } from './collab'
 
 export const NODE_PREFIX = 'n:'
 export const GROUP_PREFIX = 'g:'
@@ -100,6 +100,8 @@ export interface CardNodeData extends Record<string, unknown> {
   running: boolean
   /** Count of board alerts attached to this node (not dismissed). */
   alertCount: number
+  /** One-line blocker / review reason shown at the bottom for blocked/failed/waiting_review. */
+  reason: NodeReason | null
   actions: FlowActions
 }
 
@@ -155,6 +157,10 @@ export interface EdgeNodeData extends Record<string, unknown> {
   loopLaneY?: number | null
   /** Incoming edge to an actively running node (animated flow dash in UI). */
   running?: boolean
+  /** Both endpoints are done: render a calm, low-contrast completed edge. */
+  done?: boolean
+  /** Dependency-chain focus state when one node is selected. */
+  depState?: 'hot' | 'dim' | null
   actions?: FlowActions
 }
 
@@ -170,6 +176,8 @@ export interface BuildFlowOptions {
   pulseNodeIds?: ReadonlySet<string>
   /** Active status/alert filter result; non-matching cards/edges get dimmed. */
   filter?: { active: boolean; nodeIds: ReadonlySet<string>; edgeIds: ReadonlySet<string> } | null
+  /** Upstream/downstream closure of the single selected node (focus mode). */
+  dependency?: DependencyChain | null
 }
 
 export interface FlowElements {
@@ -279,6 +287,7 @@ export function buildFlowElements(snapshot: BoardSnapshot, options: BuildFlowOpt
   const pulseIds = options.pulseNodeIds
   const runningSessionIds = options.runningSessionIds
   const filter = options.filter ?? null
+  const dependency = options.dependency ?? null
 
   const nodes: Node[] = []
 
@@ -334,6 +343,7 @@ export function buildFlowElements(snapshot: BoardSnapshot, options: BuildFlowOpt
     const absY = ln?.y ?? 0
     rectByNodeId.set(g.id, { x: absX, y: absY, width, height })
     const running = isNodeActiveRunning(s, runningSessionIds)
+    const reason = nodeReason(s as NodeSummary & { blocker_reason?: string | null; next_action?: string | null })
     const data: CardNodeData = {
       kind: 'card',
       nodeId: g.id,
@@ -348,13 +358,22 @@ export function buildFlowElements(snapshot: BoardSnapshot, options: BuildFlowOpt
       workspaceKey: snapshot.workspaceKey ?? '',
       running,
       alertCount: alertCountByNode.get(g.id) ?? 0,
+      reason,
       actions,
     }
     const rfId = cardRfId(g.id)
-    const cardClasses = ['cc-rf-card-node']
+    const cardClasses = ['cc-rf-card-node', `cc-node-kind-${s.kind || 'step'}`]
     if (pulseIds?.has(g.id)) cardClasses.push('cc-node-pulse')
     if (filter?.active && !filter.nodeIds.has(g.id)) cardClasses.push('cc-node-dimmed')
     if (running) cardClasses.push('cc-node-running')
+    if (dependency) {
+      if (g.id === dependency.focusId) cardClasses.push('cc-node-focus', 'cc-node-dep-related')
+      else if (dependency.nodeIds.has(g.id)) {
+        cardClasses.push('cc-node-dep-related')
+        if (dependency.upstream.has(g.id)) cardClasses.push('cc-node-up')
+        if (dependency.downstream.has(g.id)) cardClasses.push('cc-node-down')
+      } else cardClasses.push('cc-node-dep-dim')
+    }
     const base: Node = {
       id: rfId,
       type: 'card',
@@ -450,6 +469,12 @@ export function buildFlowElements(snapshot: BoardSnapshot, options: BuildFlowOpt
       loopLaneY = plan.loopLaneY
     }
     const edgeRunning = Boolean(toSummary && isNodeActiveRunning(toSummary, runningSessionIds))
+    const edgeDone = fromSummary?.status === 'done' && toSummary?.status === 'done'
+    const depState: 'hot' | 'dim' | null = dependency
+      ? dependency.edgeIds.has(e.id)
+        ? 'hot'
+        : 'dim'
+      : null
     const data: EdgeNodeData = {
       kind: 'edge',
       edgeId: e.id,
@@ -464,10 +489,15 @@ export function buildFlowElements(snapshot: BoardSnapshot, options: BuildFlowOpt
       ...(loopSide !== null ? { loopSide } : {}),
       ...(loopLaneY !== null ? { loopLaneY } : {}),
       ...(edgeRunning ? { running: true } : {}),
+      ...(edgeDone ? { done: true } : {}),
+      ...(depState ? { depState } : {}),
     }
     const edgeClasses: string[] = []
     if (broken) edgeClasses.push('cc-edge-broken')
     if (edgeRunning) edgeClasses.push('cc-edge-running')
+    if (edgeDone) edgeClasses.push('cc-edge-done')
+    if (depState === 'hot') edgeClasses.push('cc-edge-dep-hot')
+    if (depState === 'dim') edgeClasses.push('cc-edge-dep-dim')
     if (filter?.active && !filter.edgeIds.has(e.id)) edgeClasses.push('cc-edge-dimmed')
     edges.push({
       id: rfId,

@@ -607,3 +607,292 @@ export function statusPopoverFrozenNote(
 export function isGateWaitingReview(node: Pick<NodeSummary, 'kind' | 'status'> | null | undefined): boolean {
   return node?.kind === 'gate' && node.status === 'waiting_review'
 }
+
+
+/* ------------------------------------------------------------------ */
+/* Stage 1: reasons, dependency chain, filter counts, list view        */
+/* ------------------------------------------------------------------ */
+
+export type ReasonTone = 'danger' | 'warn'
+
+export interface NodeReason {
+  text: string
+  tone: ReasonTone
+  source: 'blocker_reason' | 'next_action' | 'summary' | 'issue' | 'fallback'
+}
+
+type NodeReasonInput = Pick<NodeSummary, 'status' | 'summary' | 'issues' | 'source_exists' | 'degraded'> & {
+  blocker_reason?: string | null
+  next_action?: string | null
+}
+
+function oneLineText(value: unknown): string {
+  return typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : ''
+}
+
+/**
+ * One-line reason strip for cards in blocked / failed / waiting_review state.
+ * Prefers the structured hand-off fields; falls back to summary, first issue,
+ * then a stable status hint.
+ */
+export function nodeReason(node: NodeReasonInput | null | undefined): NodeReason | null {
+  if (!node) return null
+  const status = node.status
+  if (status !== 'blocked' && status !== 'failed' && status !== 'waiting_review') return null
+  const tone: ReasonTone = status === 'waiting_review' ? 'warn' : 'danger'
+  if (status === 'waiting_review') {
+    const next = oneLineText(node.next_action)
+    if (next) return { text: next, tone, source: 'next_action' }
+  }
+  const blocker = oneLineText(node.blocker_reason)
+  if (blocker) return { text: blocker, tone, source: 'blocker_reason' }
+  if (status !== 'waiting_review') {
+    const next = oneLineText(node.next_action)
+    if (next) return { text: next, tone, source: 'next_action' }
+  }
+  const summary = oneLineText(node.summary)
+  if (summary) return { text: summary, tone, source: 'summary' }
+  const issue = Array.isArray(node.issues) && node.issues.length > 0 ? oneLineText(node.issues[0]?.message) : ''
+  if (issue) return { text: issue, tone, source: 'issue' }
+  if (node.source_exists === false) return { text: '源文件缺失', tone, source: 'fallback' }
+  if (node.degraded) return { text: 'front matter 解析失败', tone, source: 'fallback' }
+  const fallback =
+    status === 'waiting_review' ? '等待人工审批' : status === 'blocked' ? '节点已阻塞，等待处理' : '节点执行失败'
+  return { text: fallback, tone, source: 'fallback' }
+}
+
+export interface DependencyChain {
+  focusId: string
+  upstream: Set<string>
+  downstream: Set<string>
+  nodeIds: Set<string>
+  edgeIds: Set<string>
+}
+
+/**
+ * Upstream + downstream dependency closure of one focused node. Edges with
+ * both endpoints inside the related node set are considered part of the chain.
+ */
+export function dependencyChain(
+  snapshot: BoardSnapshot | null | undefined,
+  focusNodeId: string | null | undefined,
+): DependencyChain | null {
+  if (!snapshot || !focusNodeId) return null
+  const nodes = new Set((snapshot.nodes ?? []).map((node) => node.id))
+  if (!nodes.has(focusNodeId)) return null
+  const edges = snapshot.edges ?? snapshot.graph?.edges ?? []
+  const incoming = new Map<string, string[]>()
+  const outgoing = new Map<string, string[]>()
+  for (const edge of edges) {
+    if (!edge || !nodes.has(edge.from) || !nodes.has(edge.to) || edge.from === edge.to) continue
+    const out = outgoing.get(edge.from)
+    if (out) out.push(edge.to)
+    else outgoing.set(edge.from, [edge.to])
+    const inc = incoming.get(edge.to)
+    if (inc) inc.push(edge.from)
+    else incoming.set(edge.to, [edge.from])
+  }
+  const walk = (start: string, adj: Map<string, string[]>): Set<string> => {
+    const seen = new Set<string>()
+    const queue = [start]
+    while (queue.length > 0) {
+      const current = queue.shift()!
+      for (const next of adj.get(current) ?? []) {
+        if (next === start || seen.has(next)) continue
+        seen.add(next)
+        queue.push(next)
+      }
+    }
+    return seen
+  }
+  const upstream = walk(focusNodeId, incoming)
+  const downstream = walk(focusNodeId, outgoing)
+  const nodeIds = new Set<string>([focusNodeId, ...upstream, ...downstream])
+  const edgeIds = new Set<string>()
+  for (const edge of edges) {
+    if (edge && nodeIds.has(edge.from) && nodeIds.has(edge.to)) edgeIds.add(edge.id)
+  }
+  return { focusId: focusNodeId, upstream, downstream, nodeIds, edgeIds }
+}
+
+/** Number of nodes matching each topbar filter (used by the narrow popover). */
+export function filterCounts(snapshot: BoardSnapshot | null | undefined): Record<StatusFilter, number> {
+  const counts = { all: 0, active: 0, review: 0, issues: 0, proposals: 0 } as Record<StatusFilter, number>
+  if (!snapshot) return counts
+  counts.all = (snapshot.nodes ?? []).length
+  for (const filter of STATUS_FILTERS) {
+    if (filter.id === 'all') continue
+    counts[filter.id] = statusFilterMatch(snapshot, filter.id).nodeIds.size
+  }
+  return counts
+}
+
+export interface ListItem {
+  id: string
+  title: string
+  kind: NodeSummary['kind']
+  status: NodeSummary['status']
+  summary: string
+  reason: NodeReason | null
+  owner_session: string | null
+  owner_role: string | null
+  tags: string[]
+  source: string
+  frozen: boolean
+  pending_proposals: number
+  notes_count: number
+  outputs_count: number
+  gateWaiting: boolean
+  gate_mode: string | null
+  source_exists: boolean
+  degraded: boolean
+}
+
+export interface ListSection {
+  id: string
+  label: string
+  color: string | null
+  done: number
+  total: number
+  items: ListItem[]
+}
+
+function topoOrderNodes(
+  snapshot: BoardSnapshot,
+  members: NodeSummary[],
+): NodeSummary[] {
+  const byId = new Map(members.map((node) => [node.id, node]))
+  const index = new Map(members.map((node, i) => [node.id, i]))
+  const indegree = new Map<string, number>(members.map((node) => [node.id, 0]))
+  const outgoing = new Map<string, string[]>(members.map((node) => [node.id, []]))
+  const seenEdges = new Set<string>()
+  for (const edge of snapshot.edges ?? []) {
+    if (!byId.has(edge.from) || !byId.has(edge.to) || edge.from === edge.to) continue
+    const key = `${edge.from}\u0000${edge.to}`
+    if (seenEdges.has(key)) continue
+    seenEdges.add(key)
+    outgoing.get(edge.from)!.push(edge.to)
+    indegree.set(edge.to, (indegree.get(edge.to) ?? 0) + 1)
+  }
+  const ready = members.filter((node) => (indegree.get(node.id) ?? 0) === 0).map((node) => node.id)
+  const ordered: string[] = []
+  const placed = new Set<string>()
+  while (ready.length > 0) {
+    ready.sort((a, b) => (index.get(a) ?? 0) - (index.get(b) ?? 0))
+    const id = ready.shift()!
+    if (placed.has(id)) continue
+    placed.add(id)
+    ordered.push(id)
+    for (const to of outgoing.get(id) ?? []) {
+      const next = (indegree.get(to) ?? 0) - 1
+      indegree.set(to, next)
+      if (next === 0) ready.push(to)
+    }
+  }
+  for (const node of members) {
+    if (!placed.has(node.id)) ordered.push(node.id)
+  }
+  return ordered.map((id) => byId.get(id)!).filter(Boolean)
+}
+
+function toListItem(node: NodeSummary): ListItem {
+  return {
+    id: node.id,
+    title: node.title || node.id,
+    kind: node.kind,
+    status: node.status,
+    summary: oneLineText(node.summary),
+    reason: nodeReason(node as NodeSummary & { blocker_reason?: string | null; next_action?: string | null }),
+    owner_session: node.owner_session,
+    owner_role: node.owner_role,
+    tags: [...(node.tags ?? [])],
+    source: node.source,
+    frozen: Boolean(node.frozen),
+    pending_proposals: node.pending_proposals ?? 0,
+    notes_count: node.notes_count ?? 0,
+    outputs_count: (node.outputs ?? []).length,
+    gateWaiting: isGateWaitingReview(node),
+    gate_mode: node.gate_mode ?? null,
+    source_exists: node.source_exists !== false,
+    degraded: Boolean(node.degraded),
+  }
+}
+
+/**
+ * List-view sections: groups in lane order (then ungrouped), nodes in
+ * topological order inside each section. Shares the board's active filter and
+ * search query: non-matching nodes are omitted and empty sections disappear.
+ */
+export function listViewSections(
+  snapshot: BoardSnapshot | null | undefined,
+  options: { filter?: FilterMatch | null; query?: string | null } = {},
+): ListSection[] {
+  if (!snapshot) return []
+  const nodes = snapshot.nodes ?? []
+  if (nodes.length === 0) return []
+  const filter = options.filter ?? null
+  const query = (options.query ?? '').trim()
+  let queryIds: Set<string> | null = null
+  if (query) {
+    queryIds = new Set(
+      searchBoard(snapshot, query, { limit: 50 })
+        .filter((hit) => hit.kind === 'node')
+        .map((hit) => hit.id),
+    )
+  }
+  const visible = (node: NodeSummary): boolean => {
+    if (filter?.active && !filter.nodeIds.has(node.id)) return false
+    if (queryIds && !queryIds.has(node.id)) return false
+    return true
+  }
+  const groups = [...(snapshot.layout?.groups ?? [])].sort(
+    (a, b) => (a.x ?? 0) - (b.x ?? 0) || String(a.id).localeCompare(String(b.id)),
+  )
+  const groupIds = new Set(groups.map((group) => group.id))
+  const nodesByGroup = new Map<string, NodeSummary[]>()
+  for (const node of nodes) {
+    const gid = node.group_id && groupIds.has(node.group_id) ? node.group_id : ''
+    const list = nodesByGroup.get(gid)
+    if (list) list.push(node)
+    else nodesByGroup.set(gid, [node])
+  }
+  const buildSection = (
+    id: string,
+    label: string,
+    color: string | null,
+    all: NodeSummary[],
+  ): ListSection | null => {
+    if (all.length === 0) return null
+    const ordered = topoOrderNodes(snapshot, all)
+    const items = ordered.filter(visible).map(toListItem)
+    if (items.length === 0) return null
+    return {
+      id,
+      label,
+      color,
+      done: all.filter((node) => node.status === 'done').length,
+      total: all.length,
+      items,
+    }
+  }
+  const sections: ListSection[] = []
+  if (groups.length === 0) {
+    const section = buildSection('__all__', '全部节点', null, nodes)
+    return section ? [section] : []
+  }
+  for (const group of groups) {
+    const section = buildSection(
+      group.id,
+      group.label || group.id,
+      group.color ?? null,
+      nodesByGroup.get(group.id) ?? [],
+    )
+    if (section) sections.push(section)
+  }
+  const ungrouped = nodesByGroup.get('') ?? []
+  if (ungrouped.length > 0) {
+    const section = buildSection('__ungrouped__', '未分组', null, ungrouped)
+    if (section) sections.push(section)
+  }
+  return sections
+}

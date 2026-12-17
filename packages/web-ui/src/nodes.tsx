@@ -29,6 +29,7 @@ import {
 import { SafeImage } from './ui'
 import {
   isGateWaitingReview,
+  nodeReason,
   ownerMicroBadge,
   statusPopoverFrozenNote,
   statusPopoverOptions,
@@ -146,6 +147,8 @@ export const CardNode = memo(function CardNode(props: NodeProps) {
   const outputCount = node.outputs?.length ?? 0
   const alertCount = data.alertCount ?? 0
   const showSignals = Boolean(ownerMicro) || outputCount > 0 || alertCount > 0
+  const reason = data.reason ?? nodeReason(node as any)
+  const showSummary = Boolean(node.summary?.trim()) && !(reason && reason.source === 'summary')
 
   return (
     <div
@@ -157,6 +160,7 @@ export const CardNode = memo(function CardNode(props: NodeProps) {
         cover && 'cc-card-has-cover',
         isMissing && 'cc-card-missing',
         isDegraded && 'cc-card-degraded',
+        reason && 'cc-card-has-reason',
         data.running && 'cc-card-running',
         props.selected && 'cc-card-selected',
       )}
@@ -169,6 +173,7 @@ export const CardNode = memo(function CardNode(props: NodeProps) {
       data-node-id={data.nodeId}
       data-kind={kind}
       data-status={status}
+      data-editing={editing ? 'true' : undefined}
     >
       <NodeResizer
         isVisible={Boolean(props.selected)}
@@ -226,6 +231,12 @@ export const CardNode = memo(function CardNode(props: NodeProps) {
             )}
           </div>
 
+          {showSummary ? (
+            <div className="cc-card-summary" title={node.summary}>
+              {node.summary}
+            </div>
+          ) : null}
+
           {kind === 'board_link' ? (
             <button
               type="button"
@@ -254,6 +265,17 @@ export const CardNode = memo(function CardNode(props: NodeProps) {
                 <span className="cc-board-progress-text">打开子画板 →</span>
               )}
             </button>
+          ) : null}
+
+          {reason ? (
+            <div
+              className={cn('cc-card-reason', `cc-card-reason-${reason.tone}`)}
+              title={reason.text}
+              data-reason-source={reason.source}
+            >
+              <span className="cc-card-reason-dot" aria-hidden="true" />
+              <span className="cc-card-reason-text">{reason.text}</span>
+            </div>
           ) : null}
 
           <div className="cc-card-foot" title={footTitle || undefined}>
@@ -430,6 +452,48 @@ export const CardNode = memo(function CardNode(props: NodeProps) {
         ) : null}
       </div>
 
+
+      {gateWaiting ? (
+        <div
+          className="cc-gate-quick cc-gate-action-slot nodrag nopan"
+          role="group"
+          aria-label="审批门快捷操作"
+          onMouseDown={stop}
+          onClick={stop}
+          onDoubleClick={stop}
+        >
+          <button
+            type="button"
+            className="cc-gate-quick-btn cc-gate-approve"
+            disabled={Boolean(node.frozen)}
+            title={node.frozen ? '审批门已冻结，无法操作' : '通过审批门'}
+            onClick={(event) => {
+              event.stopPropagation()
+              if (node.frozen) return
+              actions.quickGateDecision(data.nodeId, 'approve')
+            }}
+          >
+            <IconCheck size={11} />
+            通过
+          </button>
+          <button
+            type="button"
+            className="cc-gate-quick-btn cc-gate-reject"
+            disabled={Boolean(node.frozen)}
+            title={node.frozen ? '审批门已冻结，无法操作' : '驳回审批门'}
+            onClick={(event) => {
+              event.stopPropagation()
+              if (node.frozen) return
+              actions.quickGateDecision(data.nodeId, 'reject')
+            }}
+          >
+            <IconX size={11} />
+            驳回
+          </button>
+        </div>
+      ) : null}
+
+
       <div className="cc-card-hoverinfo" aria-hidden="true">
         <div className="cc-hover-title">{node.title || node.id}</div>
         {node.summary ? (
@@ -528,46 +592,6 @@ export const CardNode = memo(function CardNode(props: NodeProps) {
           </div>
         ) : null}
       </div>
-
-      {gateWaiting ? (
-        <div
-          className="cc-gate-quick nodrag nopan"
-          role="group"
-          aria-label="审批门快捷操作"
-          onMouseDown={stop}
-          onClick={stop}
-          onDoubleClick={stop}
-        >
-          <button
-            type="button"
-            className="cc-gate-quick-btn cc-gate-approve"
-            disabled={Boolean(node.frozen)}
-            title={node.frozen ? '审批门已冻结，无法操作' : '通过审批门'}
-            onClick={(event) => {
-              event.stopPropagation()
-              if (node.frozen) return
-              actions.quickGateDecision(data.nodeId, 'approve')
-            }}
-          >
-            <IconCheck size={11} />
-            通过
-          </button>
-          <button
-            type="button"
-            className="cc-gate-quick-btn cc-gate-reject"
-            disabled={Boolean(node.frozen)}
-            title={node.frozen ? '审批门已冻结，无法操作' : '驳回审批门'}
-            onClick={(event) => {
-              event.stopPropagation()
-              if (node.frozen) return
-              actions.quickGateDecision(data.nodeId, 'reject')
-            }}
-          >
-            <IconX size={11} />
-            驳回
-          </button>
-        </div>
-      ) : null}
 
       {isMissing ? (
         <div className="cc-card-warning cc-warning-missing" title={node.source ? `源文件缺失：${node.source}` : '源文件缺失'}>

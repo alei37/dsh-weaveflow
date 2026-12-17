@@ -62,6 +62,7 @@ import {
 } from './flow'
 import { EDGE_TYPES_MAP, requestEdgeEdit } from './edges'
 import { NODE_TYPES } from './nodes'
+import { dependencyChain } from './collab'
 import {
   arrangeBoardWithGroups,
   arrangeNodesWithElk,
@@ -656,6 +657,13 @@ function FlowInner({ store, state, panel, ghostPreview, snapshot, overlayOpen, p
 
   /* ---------------------------- derived elements ------------------------ */
 
+  const dependency = useMemo(() => {
+    if (selection.nodes.length !== 1) return null
+    const unwrapped = unwrapId(selection.nodes[0]!)
+    if (!unwrapped || unwrapped.type !== 'node') return null
+    return dependencyChain(syncSnap, unwrapped.id)
+  }, [selection.nodes, syncSnap])
+
   const built = useMemo(
     () =>
       buildFlowElements(syncSnap, {
@@ -669,8 +677,9 @@ function FlowInner({ store, state, panel, ghostPreview, snapshot, overlayOpen, p
         filter: filterMatch
           ? { active: filterMatch.active, nodeIds: filterMatch.nodeIds, edgeIds: filterMatch.edgeIds }
           : null,
+        dependency,
       }),
-    [syncSnap, state.showThumbs, state.lens, actions, runningSessionIds, pulseIds, filterMatch],
+    [syncSnap, state.showThumbs, state.lens, actions, runningSessionIds, pulseIds, filterMatch, dependency],
   )
   const ghost = useMemo(() => buildGhostElements(syncSnap, ghostPreview), [syncSnap, ghostPreview])
   const builtNodes = useMemo(() => (ghost.nodes.length > 0 ? [...built.nodes, ...ghost.nodes] : built.nodes), [built, ghost])
@@ -868,6 +877,30 @@ function FlowInner({ store, state, panel, ghostPreview, snapshot, overlayOpen, p
     })
   }, [])
 
+  const clearSelection = useCallback(() => {
+    if (selectionRef.current.nodes.size === 0 && selectionRef.current.edges.size === 0) return
+    selectionRef.current = { nodes: new Set(), edges: new Set() }
+    setSelection({ nodes: [], edges: [] })
+    setNodes((prev) => {
+      let changed = false
+      const next = prev.map((node) => {
+        if (!node.selected) return node
+        changed = true
+        return { ...node, selected: false }
+      })
+      return changed ? next : prev
+    })
+    setEdges((prev) => {
+      let changed = false
+      const next = prev.map((edge) => {
+        if (!edge.selected) return edge
+        changed = true
+        return { ...edge, selected: false }
+      })
+      return changed ? next : prev
+    })
+  }, [])
+
   const tryConnect = useCallback(
     (from: string, to: string): boolean => {
       if (from === to) {
@@ -999,12 +1032,13 @@ function FlowInner({ store, state, panel, ghostPreview, snapshot, overlayOpen, p
 
   const handlePaneClick = useCallback(() => {
     setMenu(null)
+    clearSelection()
     if (connectRef.current) {
       setConnectFrom(null)
       return
     }
     panel.closeDrawer()
-  }, [panel])
+  }, [panel, clearSelection])
 
   const handleDragStart = useCallback(() => {
     interactingRef.current = true
@@ -1616,6 +1650,10 @@ function FlowInner({ store, state, panel, ghostPreview, snapshot, overlayOpen, p
           setHelpOpen(false)
           return
         }
+        if (selectionRef.current.nodes.size > 0 || selectionRef.current.edges.size > 0) {
+          event.preventDefault()
+          clearSelection()
+        }
       }
       if (isEditableTarget(event.target)) return
       if (hasOpenModal()) return
@@ -1696,6 +1734,7 @@ function FlowInner({ store, state, panel, ghostPreview, snapshot, overlayOpen, p
     createNodeAtCenter,
     createGroupAtCenter,
     createStickyAtCenter,
+    clearSelection,
   ])
 
   useEffect(() => {
@@ -1976,6 +2015,7 @@ function FlowInner({ store, state, panel, ghostPreview, snapshot, overlayOpen, p
         'cc-flow-wrap',
         ghostPreview && 'cc-flow-ghost-wrap',
         lodFar && 'cc-flow-lod-far',
+        dependency && 'cc-flow-focus-mode',
         connectFrom && 'cc-connect-mode',
         connecting && 'cc-connecting',
         (toolMode === 'pan' || spaceHeld) && 'cc-tool-pan',

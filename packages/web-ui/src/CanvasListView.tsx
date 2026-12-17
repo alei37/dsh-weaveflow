@@ -1,0 +1,287 @@
+/** Lightweight list / overview view sharing board filter and search state. */
+import React from 'react'
+import { kindLabel, statusLabel, type BoardSnapshot } from '@dsh-weaveflow/core/protocol'
+import {
+  IconCheck,
+  IconJump,
+  IconProposals,
+  IconX,
+  KindGlyph,
+} from './icons'
+import {
+  listViewSections,
+  ownerMicroBadge,
+  type FilterMatch,
+  type ListItem,
+  type ListSection,
+} from './collab'
+import { cn, truncate } from './util'
+
+export interface CanvasListViewProps {
+  snapshot: BoardSnapshot
+  filterMatch: FilterMatch
+  query: string
+  onOpenNode: (nodeId: string) => void
+  onLocateNode: (nodeId: string) => void
+  onGateDecision: (nodeId: string, decision: 'approve' | 'reject') => void
+  onClearQuery: () => void
+}
+
+function ListRow({
+  item,
+  onOpen,
+  onLocate,
+  onGateDecision,
+}: {
+  item: ListItem
+  onOpen: () => void
+  onLocate: () => void
+  onGateDecision: (decision: 'approve' | 'reject') => void
+}) {
+  const owner = ownerMicroBadge({ owner_session: item.owner_session, owner_role: item.owner_role })
+  const onKeyDown = (event: React.KeyboardEvent<HTMLElement>) => {
+    if (event.target !== event.currentTarget) return
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault()
+      onOpen()
+    }
+  }
+  return (
+    <article
+      className={cn(
+        'cc-list-item',
+        `cc-list-item-${item.status}`,
+        item.reason && 'cc-list-item-has-reason',
+        item.gateWaiting && 'cc-list-item-gate',
+      )}
+      data-node-id={item.id}
+      data-status={item.status}
+      role="button"
+      tabIndex={0}
+      aria-label={`${item.title} · ${statusLabel(item.status)}，打开节点详情`}
+      onClick={onOpen}
+      onKeyDown={onKeyDown}
+    >
+      <div className="cc-list-item-top">
+        <span className={cn('cc-list-kind', `cc-list-kind-${item.kind}`)} title={kindLabel(item.kind)}>
+          <KindGlyph kind={item.kind} size={13} />
+        </span>
+        <span className="cc-list-item-title" title={item.title}>
+          {item.title}
+        </span>
+        <span className={cn('cc-list-status', `cc-list-status-${item.status}`)}>
+          <span className="cc-status-dot" aria-hidden="true" />
+          {statusLabel(item.status)}
+        </span>
+      </div>
+      <div className="cc-list-item-meta">
+        {owner ? (
+          <span
+            className="cc-list-owner"
+            style={{ '--cc-signal-color': item.owner_role ? 'var(--cc-brand)' : undefined } as React.CSSProperties}
+            title={owner.title}
+          >
+            {owner.text} {owner.title.replace(/^负责人：/, '')}
+          </span>
+        ) : null}
+        {item.frozen ? <span className="cc-list-chip">已冻结</span> : null}
+        {item.outputs_count > 0 ? (
+          <span className="cc-list-chip" title={`${item.outputs_count} 个产出物`}>
+            产出 {item.outputs_count}
+          </span>
+        ) : null}
+        {item.pending_proposals > 0 ? (
+          <span className="cc-list-chip cc-list-chip-warn" title={`${item.pending_proposals} 条待审提议`}>
+            <IconProposals size={10} />
+            {item.pending_proposals}
+          </span>
+        ) : null}
+        {item.tags.slice(0, 3).map((tag) => (
+          <span className="cc-list-tag" key={tag}>
+            #{tag}
+          </span>
+        ))}
+      </div>
+      {item.summary && !(item.reason && item.reason.text === item.summary) ? (
+        <div className="cc-list-item-summary" title={item.summary}>
+          {truncate(item.summary, 120)}
+        </div>
+      ) : null}
+      {item.reason ? (
+        <div
+          className={cn('cc-list-item-reason', `cc-list-item-reason-${item.reason.tone}`)}
+          title={item.reason.text}
+        >
+          <span className="cc-card-reason-dot" aria-hidden="true" />
+          <span>{truncate(item.reason.text, 140)}</span>
+        </div>
+      ) : null}
+      <div className="cc-list-item-actions">
+        {item.gateWaiting ? (
+          <div className="cc-gate-quick cc-list-gate-slot nodrag nopan" role="group" aria-label="审批门快捷操作">
+            <button
+              type="button"
+              className="cc-gate-quick-btn cc-gate-approve"
+              disabled={item.frozen}
+              title={item.frozen ? '审批门已冻结，无法操作' : '通过审批门'}
+              onClick={(event) => {
+                event.stopPropagation()
+                if (!item.frozen) onGateDecision('approve')
+              }}
+            >
+              <IconCheck size={11} />
+              通过
+            </button>
+            <button
+              type="button"
+              className="cc-gate-quick-btn cc-gate-reject"
+              disabled={item.frozen}
+              title={item.frozen ? '审批门已冻结，无法操作' : '驳回审批门'}
+              onClick={(event) => {
+                event.stopPropagation()
+                if (!item.frozen) onGateDecision('reject')
+              }}
+            >
+              <IconX size={11} />
+              驳回
+            </button>
+          </div>
+        ) : null}
+        <span className="cc-list-item-actions-spacer" />
+        <button
+          type="button"
+          className="cc-list-action"
+          title="切换到画布并居中定位该节点"
+          onClick={(event) => {
+            event.stopPropagation()
+            onLocate()
+          }}
+        >
+          <IconJump size={12} />
+          定位画布
+        </button>
+        <button
+          type="button"
+          className="cc-list-action"
+          title="打开节点详情抽屉"
+          onClick={(event) => {
+            event.stopPropagation()
+            onOpen()
+          }}
+        >
+          详情
+        </button>
+      </div>
+    </article>
+  )
+}
+
+function ListSectionBlock({
+  section,
+  onOpenNode,
+  onLocateNode,
+  onGateDecision,
+}: {
+  section: ListSection
+  onOpenNode: (nodeId: string) => void
+  onLocateNode: (nodeId: string) => void
+  onGateDecision: (nodeId: string, decision: 'approve' | 'reject') => void
+}) {
+  return (
+    <section
+      className="cc-list-section"
+      data-group-id={section.id}
+      aria-label={`${section.label}（${section.done}/${section.total} 完成）`}
+    >
+      <header className="cc-list-section-head">
+        <span
+          className={cn('cc-list-section-dot', !section.color && 'cc-list-section-dot-default')}
+          style={section.color ? ({ '--cc-list-dot': section.color } as React.CSSProperties) : undefined}
+          aria-hidden="true"
+        />
+        <h3 className="cc-list-section-title">{section.label}</h3>
+        <span className="cc-list-section-progress" title={`${section.done}/${section.total} 已完成`}>
+          {section.done}/{section.total}
+        </span>
+      </header>
+      <div className="cc-list-items">
+        {section.items.map((item) => (
+          <ListRow
+            key={item.id}
+            item={item}
+            onOpen={() => onOpenNode(item.id)}
+            onLocate={() => onLocateNode(item.id)}
+            onGateDecision={(decision) => onGateDecision(item.id, decision)}
+          />
+        ))}
+      </div>
+    </section>
+  )
+}
+
+export function CanvasListView({
+  snapshot,
+  filterMatch,
+  query,
+  onOpenNode,
+  onLocateNode,
+  onGateDecision,
+  onClearQuery,
+}: CanvasListViewProps) {
+  const sections = React.useMemo(
+    () => listViewSections(snapshot, { filter: filterMatch, query: query.trim() ? query : null }),
+    [snapshot, filterMatch, query],
+  )
+  const total = sections.reduce((sum, section) => sum + section.items.length, 0)
+  const trimmed = query.trim()
+  return (
+    <div className="cc-list-view" role="region" aria-label="工作流清单视图">
+      <div className="cc-list-toolbar">
+        <div className="cc-list-toolbar-main">
+          <span className="cc-list-toolbar-title">工作流清单</span>
+          <span className="cc-list-toolbar-count">
+            {total} 个节点{filterMatch.active || trimmed ? ' · 已筛选' : ''}
+          </span>
+        </div>
+        {trimmed ? (
+          <span className="cc-list-query-chip" title={`当前搜索：${trimmed}`}>
+            搜索：{truncate(trimmed, 28)}
+            <button
+              type="button"
+              className="cc-list-query-clear"
+              aria-label="清除搜索条件"
+              title="清除搜索条件"
+              onClick={onClearQuery}
+            >
+              <IconX size={11} />
+            </button>
+          </span>
+        ) : null}
+      </div>
+      <div className="cc-list-scroll">
+        {sections.length === 0 ? (
+          <div className="cc-list-empty">
+            <div className="cc-list-empty-title">
+              {snapshot.nodes.length === 0 ? '画板还没有节点' : '当前筛选条件下没有匹配的节点'}
+            </div>
+            <div className="cc-list-empty-hint">
+              {snapshot.nodes.length === 0
+                ? '切回画布视图，双击空白处或使用底部工具坞新建节点。'
+                : '试试切换到其他筛选条件，或清除搜索关键词。'}
+            </div>
+          </div>
+        ) : (
+          sections.map((section) => (
+            <ListSectionBlock
+              key={section.id}
+              section={section}
+              onOpenNode={onOpenNode}
+              onLocateNode={onLocateNode}
+              onGateDecision={onGateDecision}
+            />
+          ))
+        )}
+      </div>
+    </div>
+  )
+}
