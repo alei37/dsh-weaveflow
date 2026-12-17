@@ -641,6 +641,13 @@ export interface PatchOptions {
   actor: PatchActor;
   /** Internal dry-run that never writes. */
   dry_run?: boolean;
+  /**
+   * When true, after applying the ops recompute the grouped ELK layout for the
+   * whole board and persist it in the same commit. Requires `layout.write` for
+   * every node/group target; rejected with active tickets to keep ticket scope
+   * strictly locked.
+   */
+  auto_layout?: boolean;
 }
 
 export interface PatchEffects {
@@ -719,18 +726,105 @@ export interface AssignResult {
   error?: CanvasError;
 }
 
+export interface BoardCreateSpecGroup {
+  id?: string;
+  label?: string;
+  collapsed?: boolean;
+  color?: string | null;
+  /** Optional explicit member node ids (nodes may also set `group_id`). */
+  members?: string[];
+}
+
+export interface BoardCreateSpecNode {
+  id?: string;
+  title?: string;
+  kind?: NodeKind;
+  status?: NodeStatus;
+  summary?: string;
+  tags?: string[];
+  owner_session?: string | null;
+  owner_role?: string | null;
+  gate_mode?: string;
+  target_board?: string;
+  body?: string;
+  group_id?: string | null;
+}
+
+export interface BoardCreateSpecEdge {
+  id?: string;
+  from: string;
+  to: string;
+  label?: string;
+  condition?: string;
+  edge_type?: EdgeType;
+}
+
 export interface BoardCreateRequest {
   title?: string;
   id?: string;
   path?: string;
   files?: string[];
   template?: 'blank' | 'pipeline';
+  /** Optional initial groups for an AI-created project workflow board. */
+  groups?: BoardCreateSpecGroup[];
+  /** Optional initial nodes (written as `nodes/<id>.md` if not linking files). */
+  nodes?: BoardCreateSpecNode[];
+  /** Optional initial edges between the created / linked nodes. */
+  edges?: BoardCreateSpecEdge[];
+  /**
+   * Recompute the grouped compound layout after creation (default true).
+   * The saved viewport stays unset so the client fits the graph on open.
+   */
+  auto_layout?: boolean;
 }
 
 export interface BoardCreateResult {
   ok: boolean;
   board?: BoardMeta;
   error?: CanvasError;
+  /** True when the grouped auto layout was applied during creation. */
+  auto_layout?: boolean;
+}
+
+// ---------------------------------------------------------------------------
+// Activity / audit feed (`ops.jsonl` history + node sidecar notes)
+// ---------------------------------------------------------------------------
+
+export interface ActivityActor {
+  kind: 'human' | 'session' | 'system';
+  session_id?: string;
+  name?: string;
+  role?: string;
+  /** Filled by the host when the session is known (read-only convenience). */
+  session_title?: string;
+}
+
+export type ActivitySource = 'patch' | 'preview_accept' | 'undo' | 'redo' | 'automation';
+
+export interface ActivityEntry {
+  id: string;
+  kind: 'change' | 'note';
+  ts: string;
+  actor: ActivityActor;
+  source?: ActivitySource;
+  rev?: number;
+  /** Primary node to focus when the entry is clicked (first of `node_ids`). */
+  node_id?: string;
+  node_ids: string[];
+  summary: string;
+  /** Op names included in a change record (e.g. `update_node`). */
+  ops?: string[];
+  /** Note metadata when `kind === 'note'`. */
+  note_kind?: NoteEntry['kind'];
+  verdict?: NoteEntry['verdict'];
+  text?: string;
+  ticket_id?: string;
+}
+
+export interface BoardActivityResult {
+  board_id: string;
+  rev: number;
+  entries: ActivityEntry[];
 }
 
 export interface ProposeRequest {

@@ -1,5 +1,7 @@
 /**
- * tools.ts — the six `canvas_*` agent tools.
+ * tools.ts — the eight `canvas_*` agent tools (Stage A: briefing view,
+ * `canvas_create_board`, `canvas_auto_layout`, schema-described ops and
+ * INVALID_OP field hints).
  *
  * Every tool resolves its workspace from the calling agent's
  * `exec.agent.session.header.cwd` and acts as a `session` actor
@@ -15,8 +17,17 @@
 import path from 'node:path';
 
 import {
+  EDGE_TYPES,
+  NODE_KINDS,
+  NODE_STATUSES,
   checkLayout,
   suggestLayout,
+  type ActivityEntry,
+  type BoardActivityResult,
+  type BoardCreateRequest,
+  type BoardCreateResult,
+  type BoardSnapshot,
+  type CanvasError,
   type CanvasOp,
   type Capability,
   type LayoutCheckResult,
@@ -25,8 +36,6 @@ import {
   type PatchActor,
   type PatchResult,
   type ProposeResult,
-  type ReferenceSpec,
-  type CanvasError,
 } from '@dsh-weaveflow/core';
 
 import {
@@ -41,7 +50,9 @@ import type { WorkspaceRegistry, WorkspaceRuntime } from './workspaces.js';
 const TOOL_NAMES = [
   'canvas_list_boards',
   'canvas_read',
+  'canvas_create_board',
   'canvas_patch',
+  'canvas_auto_layout',
   'canvas_propose',
   'canvas_note_append',
   'canvas_layout_check',
@@ -127,6 +138,677 @@ function summarizeNoteData(data: unknown): unknown {
   } catch {
     return text;
   }
+}
+
+// ---------------------------------------------------------------------------
+// Stage A: agent-facing CanvasOp schema + structural validation
+// ---------------------------------------------------------------------------
+
+interface AgentOpSpec {
+  name: string;
+  description: string;
+  schema: Record<string, unknown>;
+  expectedFields: string[];
+  fieldHints: Record<string, string>;
+  hint: string;
+  validate: (op: Record<string, any>) => string | null;
+}
+
+function opBranch(
+  name: string,
+  description: string,
+  properties: Record<string, unknown>,
+  required: string[],
+): Record<string, unknown> {
+  return {
+    type: 'object',
+    properties: { op: { const: name }, ...properties },
+    required: ['op', ...required],
+    additionalProperties: true,
+    description,
+  };
+}
+
+/** Required-field check used for malformed known ops (INVALID_OP, never store.patch). */
+function missingOrWrong(
+  op: Record<string, any>,
+  key: string,
+  label: string,
+  kind: 'string' | 'number' | 'object',
+  enumValues?: readonly string[],
+): string | null {
+  const value = op[key];
+  const expected = `${kind}${enumValues ? `：${enumValues.join(' / ')}` : ''}`;
+  if (value === undefined || value === null) return `缺少必填字段 ${label}（应为 ${expected}）`;
+  if (kind === 'string' && typeof value !== 'string') return `字段 ${label} 应为 string`;
+  if (kind === 'number' && (typeof value !== 'number' || !Number.isFinite(value))) {
+    return `字段 ${label} 应为 number`;
+  }
+  if (kind === 'object' && !isRecord(value)) return `字段 ${label} 应为 object`;
+  if (enumValues && typeof value === 'string' && !enumValues.includes(value)) {
+    return `字段 ${label} 必须是 ${enumValues.join(' / ')} 之一`;
+  }
+  return null;
+}
+
+const NODE_PROPERTY_SCHEMA: Record<string, unknown> = {
+  title: { type: 'string', description: '标题' },
+  kind: { type: 'string', enum: [...NODE_KINDS], description: '节点类型' },
+  status: { type: 'string', enum: [...NODE_STATUSES], description: '节点状态' },
+  summary: { type: 'string', description: '摘要' },
+  tags: { type: 'array', items: { type: 'string' }, description: '标签' },
+  owner_session: { type: ['string', 'null'], description: '负责会话 id' },
+  owner_role: { type: ['string', 'null'], description: '负责角色' },
+  gate_mode: { type: 'string', description: '审批门模式（如 human / role:<id>）' },
+  target_board: { type: 'string', description: 'board_link 目标画板 id' },
+  source: { type: 'string', description: '节点 Markdown 源文件（工作区相对路径）' },
+};
+
+const NODE_LAYOUT_SCHEMA: Record<string, unknown> = {
+  x: { type: 'number', description: 'X 坐标（像素）' },
+  y: { type: 'number', description: 'Y 坐标（像素）' },
+  width: { type: 'number', description: '宽度' },
+  height: { type: 'number', description: '高度' },
+  group_id: { type: ['string', 'null'], description: '所属分组 id；null 表示移出分组' },
+  color: { type: ['string', 'null'], description: '节点颜色' },
+};
+
+const EDGE_PATCH_SCHEMA: Record<string, unknown> = {
+  label: { type: 'string', description: '边标签' },
+  condition: { type: 'string', description: '条件表达式' },
+  edge_type: { type: 'string', enum: [...EDGE_TYPES], description: '边类型' },
+  from: { type: 'string', description: '起点节点 id' },
+  to: { type: 'string', description: '终点节点 id' },
+};
+
+const AGENT_OPS: AgentOpSpec[] = [
+  {
+    name: 'add_node',
+    description: '新增节点（写入 nodes/<id>.md）',
+    schema: opBranch(
+      'add_node',
+      '新增节点',
+      {
+        node: {
+          type: 'object',
+          properties: {
+            id: { type: 'string', description: '节点 id（可选，缺省由标题生成）' },
+            ...NODE_PROPERTY_SCHEMA,
+            body: { type: 'string', description: 'Markdown 正文' },
+          },
+          additionalProperties: true,
+        },
+        layout: {
+          type: 'object',
+          properties: NODE_LAYOUT_SCHEMA,
+          additionalProperties: true,
+          description: '可选初始布局',
+        },
+      },
+      ['node'],
+    ),
+    expectedFields: ['node'],
+    fieldHints: {
+      node: 'object：节点定义（建议填 title；可含 id/title/kind/status/summary/tags/owner_session/owner_role/gate_mode/target_board/body/source）',
+      layout: 'object（可选）：初始位置 {x,y,width,height,group_id}',
+    },
+    hint: '示例：{"op":"add_node","node":{"title":"调研","kind":"step","status":"ready"},"layout":{"x":80,"y":80}}',
+    validate: (op) => missingOrWrong(op, 'node', 'node', 'object'),
+  },
+  {
+    name: 'update_node',
+    description: '修改节点属性、状态或摘要',
+    schema: opBranch(
+      'update_node',
+      '修改节点属性、状态或摘要',
+      {
+        node_id: { type: 'string', description: '目标节点 id' },
+        patch: {
+          type: 'object',
+          properties: { ...NODE_PROPERTY_SCHEMA },
+          additionalProperties: true,
+          description: '要修改的字段',
+        },
+      },
+      ['node_id', 'patch'],
+    ),
+    expectedFields: ['node_id', 'patch'],
+    fieldHints: {
+      node_id: 'string：目标节点 id',
+      patch: 'object：要修改的字段，可含 title/status/summary/tags/owner_session/owner_role/gate_mode/target_board/kind/source',
+    },
+    hint: '示例：{"op":"update_node","node_id":"plan","patch":{"status":"running","summary":"进行中"}}',
+    validate: (op) =>
+      missingOrWrong(op, 'node_id', 'node_id', 'string') ??
+      missingOrWrong(op, 'patch', 'patch', 'object'),
+  },
+  {
+    name: 'update_node_body',
+    description: '整体替换节点 Markdown 正文',
+    schema: opBranch(
+      'update_node_body',
+      '整体替换节点 Markdown 正文',
+      {
+        node_id: { type: 'string', description: '目标节点 id' },
+        content: { type: 'string', description: '新的 Markdown 正文' },
+      },
+      ['node_id', 'content'],
+    ),
+    expectedFields: ['node_id', 'content'],
+    fieldHints: {
+      node_id: 'string：目标节点 id',
+      content: 'string：新的 Markdown 正文（替换 body）',
+    },
+    hint: '示例：{"op":"update_node_body","node_id":"plan","content":"## 正文\\n\\n内容"}',
+    validate: (op) =>
+      missingOrWrong(op, 'node_id', 'node_id', 'string') ??
+      missingOrWrong(op, 'content', 'content', 'string'),
+  },
+  {
+    name: 'replace_node_lines',
+    description: '按行号范围替换节点文件内容',
+    schema: opBranch(
+      'replace_node_lines',
+      '按行号范围替换节点文件内容',
+      {
+        node_id: { type: 'string', description: '目标节点 id' },
+        start_line: { type: 'number', description: '起始行号（从 1 开始）' },
+        end_line: { type: 'number', description: '结束行号（含）' },
+        content: { type: 'string', description: '替换后的内容' },
+      },
+      ['node_id', 'start_line', 'end_line', 'content'],
+    ),
+    expectedFields: ['node_id', 'start_line', 'end_line', 'content'],
+    fieldHints: {
+      node_id: 'string：目标节点 id',
+      start_line: 'number：起始行号（从 1 开始）',
+      end_line: 'number：结束行号（含）',
+      content: 'string：替换后的内容',
+    },
+    hint: '示例：{"op":"replace_node_lines","node_id":"plan","start_line":5,"end_line":6,"content":"新的两行"',
+    validate: (op) =>
+      missingOrWrong(op, 'node_id', 'node_id', 'string') ??
+      missingOrWrong(op, 'start_line', 'start_line', 'number') ??
+      missingOrWrong(op, 'end_line', 'end_line', 'number') ??
+      missingOrWrong(op, 'content', 'content', 'string'),
+  },
+  {
+    name: 'add_edge',
+    description: '新增有向连线',
+    schema: opBranch(
+      'add_edge',
+      '新增有向连线',
+      {
+        edge: {
+          type: 'object',
+          properties: {
+            id: { type: 'string', description: '边 id（可选）' },
+            from: { type: 'string', description: '起点节点 id' },
+            to: { type: 'string', description: '终点节点 id' },
+            label: { type: 'string', description: '边标签' },
+            condition: { type: 'string', description: '条件表达式' },
+            edge_type: { type: 'string', enum: [...EDGE_TYPES], description: '边类型' },
+          },
+          required: ['from', 'to'],
+          additionalProperties: true,
+        },
+      },
+      ['edge'],
+    ),
+    expectedFields: ['edge', 'edge.from', 'edge.to'],
+    fieldHints: {
+      edge: 'object：边定义，必填 from/to；可含 id/label/condition/edge_type',
+      'edge.from': 'string：起点节点 id',
+      'edge.to': 'string：终点节点 id',
+      'edge.edge_type': `string 枚举：${EDGE_TYPES.join(' / ')}`,
+    },
+    hint: '示例：{"op":"add_edge","edge":{"from":"plan","to":"execute","label":"完成后执行","edge_type":"normal"}}',
+    validate: (op) =>
+      missingOrWrong(op, 'edge', 'edge', 'object') ??
+      missingOrWrong(op.edge, 'from', 'edge.from', 'string') ??
+      missingOrWrong(op.edge, 'to', 'edge.to', 'string'),
+  },
+  {
+    name: 'update_edge',
+    description: '修改边属性',
+    schema: opBranch(
+      'update_edge',
+      '修改边属性',
+      {
+        edge_id: { type: 'string', description: '边 id' },
+        patch: {
+          type: 'object',
+          properties: { ...EDGE_PATCH_SCHEMA },
+          additionalProperties: true,
+          description: '要修改的边字段',
+        },
+      },
+      ['edge_id', 'patch'],
+    ),
+    expectedFields: ['edge_id', 'patch'],
+    fieldHints: {
+      edge_id: 'string：边 id',
+      patch: 'object：可修改 label/condition/edge_type/from/to',
+    },
+    hint: '示例：{"op":"update_edge","edge_id":"e_plan_execute","patch":{"label":"新标签"}}',
+    validate: (op) =>
+      missingOrWrong(op, 'edge_id', 'edge_id', 'string') ??
+      missingOrWrong(op, 'patch', 'patch', 'object'),
+  },
+  {
+    name: 'remove_edge',
+    description: '删除边',
+    schema: opBranch(
+      'remove_edge',
+      '删除边',
+      {
+        edge_id: { type: 'string', description: '要删除的边 id' },
+      },
+      ['edge_id'],
+    ),
+    expectedFields: ['edge_id'],
+    fieldHints: { edge_id: 'string：要删除的边 id' },
+    hint: '示例：{"op":"remove_edge","edge_id":"e_plan_execute"}',
+    validate: (op) => missingOrWrong(op, 'edge_id', 'edge_id', 'string'),
+  },
+  {
+    name: 'add_group',
+    description: '新增分组',
+    schema: opBranch(
+      'add_group',
+      '新增分组',
+      {
+        group: {
+          type: 'object',
+          properties: {
+            id: { type: 'string', description: '分组 id（可选，缺省自动生成）' },
+            label: { type: 'string', description: '分组名称' },
+            x: { type: 'number' },
+            y: { type: 'number' },
+            width: { type: 'number' },
+            height: { type: 'number' },
+            collapsed: { type: 'boolean', description: '是否折叠' },
+            color: { type: ['string', 'null'], description: '分组颜色' },
+          },
+          additionalProperties: true,
+          description: '分组定义',
+        },
+      },
+      ['group'],
+    ),
+    expectedFields: ['group'],
+    fieldHints: {
+      group: 'object：分组定义，可含 id/label/x/y/width/height/collapsed/color',
+    },
+    hint: '示例：{"op":"add_group","group":{"id":"grp_stage1","label":"阶段一","x":40,"y":40}}',
+    validate: (op) => missingOrWrong(op, 'group', 'group', 'object'),
+  },
+  {
+    name: 'set_node_layout',
+    description: '调整节点位置/尺寸/所属分组',
+    schema: opBranch(
+      'set_node_layout',
+      '调整节点位置、尺寸或所属分组',
+      {
+        node_id: { type: 'string', description: '节点 id' },
+        patch: {
+          type: 'object',
+          properties: { ...NODE_LAYOUT_SCHEMA },
+          additionalProperties: true,
+          description: '布局字段',
+        },
+      },
+      ['node_id', 'patch'],
+    ),
+    expectedFields: ['node_id', 'patch'],
+    fieldHints: {
+      node_id: 'string：节点 id',
+      patch: 'object：可修改 x/y/width/height/group_id/color（数字为像素坐标）',
+    },
+    hint: '示例：{"op":"set_node_layout","node_id":"plan","patch":{"x":80,"y":80,"group_id":"grp_stage1"}}',
+    validate: (op) =>
+      missingOrWrong(op, 'node_id', 'node_id', 'string') ??
+      missingOrWrong(op, 'patch', 'patch', 'object'),
+  },
+  {
+    name: 'attach_artifact',
+    description: '为节点关联产出文件（写入 frontmatter outputs）',
+    schema: opBranch(
+      'attach_artifact',
+      '为节点关联产出文件',
+      {
+        node_id: { type: 'string', description: '节点 id' },
+        output: {
+          type: 'object',
+          properties: {
+            id: { type: 'string', description: '产出 id（可选）' },
+            path: { type: 'string', description: '工作区相对文件路径' },
+            caption: { type: 'string', description: '说明文字' },
+            pinned: { type: 'boolean', description: '是否置顶' },
+            version: { type: 'string', description: '版本（可选）' },
+          },
+          required: ['path'],
+          additionalProperties: true,
+        },
+      },
+      ['node_id', 'output'],
+    ),
+    expectedFields: ['node_id', 'output', 'output.path'],
+    fieldHints: {
+      node_id: 'string：节点 id',
+      output: 'object：产出定义，必填 path；可含 id/caption/pinned/version',
+      'output.path': 'string：工作区相对文件路径',
+    },
+    hint: '示例：{"op":"attach_artifact","node_id":"plan","output":{"path":"artifacts/plan.md","caption":"规划文档"}}',
+    validate: (op) =>
+      missingOrWrong(op, 'node_id', 'node_id', 'string') ??
+      missingOrWrong(op, 'output', 'output', 'object') ??
+      missingOrWrong(op.output, 'path', 'output.path', 'string'),
+  },
+  {
+    name: 'append_directive',
+    description: '向节点追加指令',
+    schema: opBranch(
+      'append_directive',
+      '向节点追加指令',
+      {
+        node_id: { type: 'string', description: '节点 id' },
+        text: { type: 'string', description: '指令内容' },
+      },
+      ['node_id', 'text'],
+    ),
+    expectedFields: ['node_id', 'text'],
+    fieldHints: {
+      node_id: 'string：节点 id',
+      text: 'string：追加的指令内容',
+    },
+    hint: '示例：{"op":"append_directive","node_id":"plan","text":"补充验收标准"}',
+    validate: (op) =>
+      missingOrWrong(op, 'node_id', 'node_id', 'string') ??
+      missingOrWrong(op, 'text', 'text', 'string'),
+  },
+  {
+    name: 'gate_decision',
+    description: '对审批门节点做出通过/驳回决定（人工门仅人类可操作）',
+    schema: opBranch(
+      'gate_decision',
+      '对审批门节点做出通过/驳回决定（人工门仅人类可操作）',
+      {
+        node_id: { type: 'string', description: '审批门节点 id' },
+        decision: { type: 'string', enum: ['approve', 'reject'], description: '决定：通过或驳回' },
+        comment: { type: 'string', description: '审批意见（可选）' },
+      },
+      ['node_id', 'decision'],
+    ),
+    expectedFields: ['node_id', 'decision'],
+    fieldHints: {
+      node_id: 'string：审批门节点 id',
+      decision: 'string 枚举：approve / reject',
+      comment: 'string（可选）：审批意见',
+    },
+    hint: '示例：{"op":"gate_decision","node_id":"accept","decision":"approve","comment":"验收通过"}',
+    validate: (op) =>
+      missingOrWrong(op, 'node_id', 'node_id', 'string') ??
+      missingOrWrong(op, 'decision', 'decision', 'string', ['approve', 'reject']),
+  },
+];
+
+const AGENT_OP_BY_NAME = new Map<string, AgentOpSpec>(AGENT_OPS.map((spec) => [spec.name, spec]));
+
+const OP_ITEMS_SCHEMA = {
+  type: 'object',
+  properties: { op: { type: 'string' } },
+  required: ['op'],
+  description:
+    '单个 CanvasOp：必须是带 op 字符串的对象；oneOf 列出 12 种常用操作的精确字段结构（按 op 选择对应分支）。核心的其他操作仍可在运行时提交。',
+  oneOf: AGENT_OPS.map((spec) => spec.schema),
+};
+
+type AgentOpCheck =
+  | { kind: 'INVALID_OPS'; message: string }
+  | { kind: 'INVALID_OP'; error: CanvasError }
+  | null;
+
+/** Validate the 12 schema-described ops before calling the store. */
+function validateAgentOps(ops: unknown[]): AgentOpCheck {
+  for (let index = 0; index < ops.length; index += 1) {
+    const raw = ops[index];
+    if (!isRecord(raw) || typeof raw.op !== 'string') {
+      return { kind: 'INVALID_OPS', message: '每个操作必须是带 op 字段的对象' };
+    }
+    const spec = AGENT_OP_BY_NAME.get(raw.op);
+    if (!spec) continue; // Unknown/other core ops are left to the store.
+    const issue = spec.validate(raw);
+    if (issue) {
+      const error: CanvasError = {
+        code: 'INVALID_OP',
+        message: `操作 #${index + 1}（${raw.op}）结构不合法：${issue}`,
+        details: {
+          op_index: index,
+          op: raw.op,
+          expected_fields: [...spec.expectedFields],
+          field_hints: { ...spec.fieldHints },
+          hint: spec.hint,
+        },
+      };
+      return { kind: 'INVALID_OP', error };
+    }
+  }
+  return null;
+}
+
+function extractOpIndexFromMessage(message: string): number | undefined {
+  const indexed = /ops\[(\d+)\]/.exec(message);
+  if (indexed) return Number(indexed[1]);
+  const chinese = /第\s*(\d+)\s*个/.exec(message);
+  if (chinese) return Math.max(0, Number(chinese[1]) - 1);
+  return undefined;
+}
+
+/** Enrich store INVALID_OP errors with op_index / expected_fields / hint. */
+function enrichInvalidOpError(error: CanvasError, ops: unknown[]): CanvasError {
+  if (error.code !== 'INVALID_OP') return error;
+  const existing: Record<string, unknown> = isRecord(error.details) ? { ...error.details } : {};
+  const parsedIndex =
+    typeof existing.op_index === 'number' ? existing.op_index : extractOpIndexFromMessage(error.message);
+  const opEntry = typeof parsedIndex === 'number' && Array.isArray(ops) ? ops[parsedIndex] : undefined;
+  let opName =
+    typeof existing.op === 'string'
+      ? existing.op
+      : isRecord(opEntry) && typeof opEntry.op === 'string'
+        ? opEntry.op
+        : undefined;
+  if (!opName) {
+    const matched = /未知(?:画布)?操作：(.+)$/.exec(error.message);
+    if (matched && matched[1]?.trim()) opName = matched[1].trim();
+  }
+  const spec = opName ? AGENT_OP_BY_NAME.get(opName) : undefined;
+  if (typeof parsedIndex !== 'number' && !opName && !spec) return error;
+  const details: Record<string, unknown> = { ...existing };
+  if (typeof parsedIndex === 'number' && details.op_index === undefined) details.op_index = parsedIndex;
+  if (opName && details.op === undefined) details.op = opName;
+  if (spec) {
+    if (details.expected_fields === undefined) details.expected_fields = [...spec.expectedFields];
+    if (details.field_hints === undefined) details.field_hints = { ...spec.fieldHints };
+  }
+  if (details.hint === undefined) {
+    details.hint = spec
+      ? spec.hint
+      : opName
+        ? `未知操作「${opName}」；可用操作见 canvas_patch 的 ops.items.oneOf（12 种常用操作）`
+        : '请检查 ops 中每个操作的 op 名称与必填字段（见 canvas_patch 的 ops.items.oneOf）';
+  }
+  return { ...error, details };
+}
+
+// ---------------------------------------------------------------------------
+// Stage A: board creation / auto-layout parameter schemas
+// ---------------------------------------------------------------------------
+
+const CREATE_GROUP_ITEM_SCHEMA = {
+  type: 'object',
+  properties: {
+    id: { type: 'string', description: '分组 id（可选，缺省自动生成 grp_N）' },
+    label: { type: 'string', description: '分组名称' },
+    collapsed: { type: 'boolean', description: '是否折叠（默认 false）' },
+    color: { type: 'string', description: '分组颜色（可选）' },
+    members: {
+      type: 'array',
+      items: { type: 'string' },
+      description: '成员节点 id（也可在 node.group_id 指定）',
+    },
+  },
+  additionalProperties: false,
+};
+
+const CREATE_NODE_ITEM_SCHEMA = {
+  type: 'object',
+  properties: {
+    id: { type: 'string', description: '节点 id（可选，缺省由标题生成）' },
+    title: { type: 'string', description: '节点标题' },
+    kind: { type: 'string', enum: [...NODE_KINDS], description: '节点类型，默认 step' },
+    status: { type: 'string', enum: [...NODE_STATUSES], description: '初始状态，默认 pending' },
+    summary: { type: 'string', description: '摘要' },
+    tags: { type: 'array', items: { type: 'string' }, description: '标签' },
+    owner_session: { type: 'string', description: '负责会话 id（可选）' },
+    owner_role: { type: 'string', description: '负责角色（可选）' },
+    gate_mode: { type: 'string', description: '审批门模式（gate 节点，默认 human）' },
+    target_board: { type: 'string', description: 'board_link 目标画板 id' },
+    body: { type: 'string', description: 'Markdown 正文' },
+    group_id: { type: 'string', description: '所属分组 id（可选）' },
+  },
+  additionalProperties: false,
+};
+
+const CREATE_EDGE_ITEM_SCHEMA = {
+  type: 'object',
+  properties: {
+    id: { type: 'string', description: '边 id（可选）' },
+    from: { type: 'string', description: '起点节点 id' },
+    to: { type: 'string', description: '终点节点 id' },
+    label: { type: 'string', description: '边标签' },
+    condition: { type: 'string', description: '条件表达式' },
+    edge_type: { type: 'string', enum: [...EDGE_TYPES], description: '边类型，默认 normal' },
+  },
+  required: ['from', 'to'],
+  additionalProperties: false,
+};
+
+const CREATE_PARAMS = {
+  type: 'object',
+  properties: {
+    title: { type: 'string', description: '画板标题' },
+    id: { type: 'string', description: '画板 id（仅字母、数字、下划线、连字符；可选，缺省由标题生成）' },
+    template: {
+      type: 'string',
+      enum: ['blank', 'pipeline'],
+      description: '模板：blank（默认，空白或仅使用 groups/nodes/edges）/ pipeline（内置 规划→执行→验收 起步流水线）',
+    },
+    groups: {
+      type: 'array',
+      items: CREATE_GROUP_ITEM_SCHEMA,
+      description: '初始分组（可选）',
+    },
+    nodes: {
+      type: 'array',
+      items: CREATE_NODE_ITEM_SCHEMA,
+      description: '初始节点（可选；写入 workflows/<board>/nodes/<id>.md）',
+    },
+    edges: {
+      type: 'array',
+      items: CREATE_EDGE_ITEM_SCHEMA,
+      description: '初始连线（可选；from/to 必须是 nodes 中的节点 id）',
+    },
+    auto_layout: {
+      type: 'boolean',
+      default: true,
+      description: '创建后是否自动排版（默认 true；false 时使用简单网格布局）',
+    },
+  },
+  additionalProperties: false,
+};
+
+const AUTO_LAYOUT_PARAMS = {
+  type: 'object',
+  properties: {
+    board_id: { type: 'string', description: '画板 id；省略则使用默认画板' },
+    direction: {
+      type: 'string',
+      enum: ['RIGHT', 'DOWN'],
+      default: 'RIGHT',
+      description: '排版方向：RIGHT（默认，从左到右）或 DOWN（从上到下）',
+    },
+    base_rev: {
+      type: 'number',
+      description: '读取时的画板 rev（可选）；不一致会返回 CONFLICT 错误',
+    },
+  },
+  additionalProperties: false,
+};
+
+
+/** Compact group progress projections (never geometry). */
+function compactGroups(snapshot: BoardSnapshot) {
+  const stats = new Map<string, { members: number; done: number }>();
+  for (const node of snapshot.nodes ?? []) {
+    const gid = node.group_id;
+    if (!gid) continue;
+    const entry = stats.get(gid) ?? { members: 0, done: 0 };
+    entry.members += 1;
+    if (node.status === 'done') entry.done += 1;
+    stats.set(gid, entry);
+  }
+  return (snapshot.layout?.groups ?? []).map((group) => ({
+    id: group.id,
+    label: group.label ?? '',
+    collapsed: group.collapsed === true,
+    frozen: group.frozen === true,
+    member_count: stats.get(group.id)?.members ?? 0,
+    done_count: stats.get(group.id)?.done ?? 0,
+  }));
+}
+
+function compactStickyNotes(snapshot: BoardSnapshot) {
+  return (snapshot.layout?.notes ?? []).map((note) => ({
+    id: note.id,
+    text: truncate(note.text ?? '', 400),
+  }));
+}
+
+function briefingReason(node: NodeSummary): string {
+  const reviewText = node.review && typeof node.review.text === 'string' ? node.review.text.trim() : '';
+  if (reviewText) return truncate(reviewText, 300);
+  const summary = typeof node.summary === 'string' ? node.summary.trim() : '';
+  if (summary) return truncate(summary, 300);
+  const issue = node.issues?.[0]?.message;
+  if (typeof issue === 'string' && issue.trim()) return truncate(issue.trim(), 300);
+  return `状态为 ${node.status}，未填写原因`;
+}
+
+function briefingNode(node: NodeSummary) {
+  return {
+    id: node.id,
+    title: node.title,
+    kind: node.kind,
+    status: node.status,
+    owner_session: node.owner_session ?? null,
+    owner_role: node.owner_role ?? null,
+    group_id: node.group_id ?? null,
+    ...(node.summary ? { summary: truncate(node.summary, 240) } : {}),
+    ...(node.gate_mode ? { gate_mode: node.gate_mode } : {}),
+    ...(node.tags && node.tags.length > 0 ? { tags: node.tags } : {}),
+  };
+}
+
+function briefingProblemNode(node: NodeSummary) {
+  return {
+    id: node.id,
+    title: node.title,
+    kind: node.kind,
+    status: node.status,
+    owner_session: node.owner_session ?? null,
+    reason: briefingReason(node),
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -319,6 +1001,7 @@ function compactDetail(detail: NodeDetail) {
   };
 }
 
+
 // ---------------------------------------------------------------------------
 // Tool implementations
 // ---------------------------------------------------------------------------
@@ -356,11 +1039,62 @@ async function listBoardsTool(registry: WorkspaceRegistry, exec: any): Promise<s
 async function readTool(registry: WorkspaceRegistry, args: Record<string, any>, exec: any): Promise<string> {
   const viewRaw = typeof args.view === 'string' ? args.view.trim() : '';
   const view = viewRaw || 'summary';
-  if (!['summary', 'subgraph', 'node_detail', 'layout', 'proposals'].includes(view)) {
-    throw new ToolIssue('INVALID_ARGS', 'view 必须是 summary / subgraph / node_detail / layout / proposals');
+  if (!['summary', 'subgraph', 'node_detail', 'layout', 'proposals', 'briefing'].includes(view)) {
+    throw new ToolIssue('INVALID_ARGS', 'view 必须是 briefing / summary / subgraph / node_detail / layout / proposals');
   }
   const { runtime, actor } = await resolveToolContext(registry, exec);
   const boardId = await resolveBoard(runtime, args.board_id);
+
+  if (view === 'briefing') {
+    const snapshot = await runtime.store.getSnapshot(boardId, actor);
+    const counts: Record<string, number> = {};
+    for (const status of NODE_STATUSES) counts[status] = 0;
+    for (const node of snapshot.nodes ?? []) counts[node.status] = (counts[node.status] ?? 0) + 1;
+    const titleById = new Map((snapshot.nodes ?? []).map((node) => [node.id, node.title]));
+    const activity = await runtime.store.getBoardActivity(boardId, { limit: 10, include_notes: false });
+    const recentActivity = (activity?.entries ?? []).map((entry) => ({
+      ts: entry.ts,
+      actor: {
+        kind: entry.actor.kind,
+        ...(entry.actor.session_id ? { session_id: entry.actor.session_id } : {}),
+        ...(entry.actor.name ? { name: entry.actor.name } : {}),
+      },
+      source: entry.source,
+      summary: truncate(entry.summary, 300),
+      node_ids: entry.node_ids,
+      node_titles: entry.node_ids.map((id) => titleById.get(id) ?? id),
+    }));
+    return safeStringify({
+      ok: true,
+      board_id: snapshot.board.id,
+      rev: snapshot.rev,
+      workspace: snapshot.workspaceKey || runtime.root,
+      board: {
+        id: snapshot.board.id,
+        title: snapshot.board.title,
+        path: snapshot.board.path,
+        paused: snapshot.paused,
+      },
+      paused: snapshot.paused,
+      acl_mode: snapshot.acl_mode,
+      my_roles: snapshot.my_roles ?? [],
+      my_capabilities: snapshot.my_capabilities ?? [],
+      progress: {
+        total: (snapshot.nodes ?? []).length,
+        done: counts.done ?? 0,
+        counts,
+      },
+      ready: (snapshot.nodes ?? []).filter((node) => node.status === 'ready').map(briefingNode),
+      blocked: (snapshot.nodes ?? []).filter((node) => node.status === 'blocked').map(briefingProblemNode),
+      failed: (snapshot.nodes ?? []).filter((node) => node.status === 'failed').map(briefingProblemNode),
+      waiting_review: (snapshot.nodes ?? []).filter((node) => node.status === 'waiting_review').map(briefingNode),
+      pending_proposals: (snapshot.proposals ?? []).filter((proposal) => proposal.status === 'pending').length,
+      pending_previews: (snapshot.previews ?? []).filter((preview) => preview.status === 'pending').length,
+      alerts: (snapshot.alerts ?? []).length,
+      ...(snapshot.graph_error ? { graph_error: snapshot.graph_error } : {}),
+      recent_activity: recentActivity,
+    });
+  }
 
   if (view === 'summary') {
     const listing = await runtime.store.listBoards();
@@ -396,6 +1130,8 @@ async function readTool(registry: WorkspaceRegistry, args: Record<string, any>, 
       },
       nodes: snapshot.nodes.map(compactNode),
       edges: compactEdges(snapshot.edges),
+      groups: compactGroups(snapshot),
+      notes: compactStickyNotes(snapshot),
     });
   }
 
@@ -508,10 +1244,10 @@ async function patchTool(registry: WorkspaceRegistry, args: Record<string, any>,
   const { runtime, actor } = await resolveToolContext(registry, exec);
   const boardId = await resolveBoard(runtime, args.board_id);
   if (!Array.isArray(args.ops)) throw new ToolIssue('INVALID_OPS', 'ops 必须是数组');
-  for (const op of args.ops) {
-    if (!isRecord(op) || typeof op.op !== 'string') {
-      throw new ToolIssue('INVALID_OPS', '每个操作必须是带 op 字段的对象');
-    }
+  const opIssue = validateAgentOps(args.ops);
+  if (opIssue) {
+    if (opIssue.kind === 'INVALID_OPS') throw new ToolIssue('INVALID_OPS', opIssue.message);
+    return safeStringify({ ok: false, applied: false, board_id: boardId, error: opIssue.error });
   }
   let baseRev: number | undefined;
   if (args.base_rev !== undefined && args.base_rev !== null) {
@@ -520,13 +1256,23 @@ async function patchTool(registry: WorkspaceRegistry, args: Record<string, any>,
     }
     baseRev = args.base_rev;
   }
+  let autoLayout = false;
+  if (args.auto_layout !== undefined && args.auto_layout !== null) {
+    if (typeof args.auto_layout !== 'boolean') throw new ToolIssue('INVALID_ARGS', 'auto_layout 必须是布尔值');
+    autoLayout = args.auto_layout;
+  }
   const ticketId = typeof args.ticket_id === 'string' && args.ticket_id.trim() ? args.ticket_id.trim() : undefined;
   if (ticketId) await runtime.forceRefresh();
-  const result: PatchResult = await runtime.store.patch(boardId, args.ops as CanvasOp[], {
+  let result: PatchResult = await runtime.store.patch(boardId, args.ops as CanvasOp[], {
     actor,
     ...(baseRev !== undefined ? { base_rev: baseRev } : {}),
     ...(ticketId ? { ticket_id: ticketId } : {}),
+    ...(autoLayout ? { auto_layout: true } : {}),
   });
+  if (!result.ok && result.error) {
+    const enriched = enrichInvalidOpError(result.error, args.ops);
+    if (enriched !== result.error) result = { ...result, error: enriched };
+  }
   runtime.syncWatchers();
   return safeStringify(result);
 }
@@ -535,10 +1281,10 @@ async function proposeTool(registry: WorkspaceRegistry, args: Record<string, any
   const { runtime, actor } = await resolveToolContext(registry, exec);
   const boardId = await resolveBoard(runtime, args.board_id);
   if (!Array.isArray(args.ops)) throw new ToolIssue('INVALID_OPS', 'ops 必须是数组');
-  for (const op of args.ops) {
-    if (!isRecord(op) || typeof op.op !== 'string') {
-      throw new ToolIssue('INVALID_OPS', '每个操作必须是带 op 字段的对象');
-    }
+  const opIssue = validateAgentOps(args.ops);
+  if (opIssue) {
+    if (opIssue.kind === 'INVALID_OPS') throw new ToolIssue('INVALID_OPS', opIssue.message);
+    throw new ToolIssue('INVALID_OP', opIssue.error.message, opIssue.error.details);
   }
   const reason = typeof args.reason === 'string' ? args.reason.trim() : '';
   if (!reason) throw new ToolIssue('MISSING_REASON', '请填写提议理由 reason');
@@ -565,6 +1311,10 @@ async function proposeTool(registry: WorkspaceRegistry, args: Record<string, any
     actor,
   );
   runtime.syncWatchers();
+  if (!result.ok && result.error) {
+    const enriched = enrichInvalidOpError(result.error, args.ops);
+    return safeStringify({ ...result, error: enriched });
+  }
   return safeStringify(result);
 }
 
@@ -643,6 +1393,106 @@ async function layoutCheckTool(registry: WorkspaceRegistry, args: Record<string,
   });
 }
 
+async function createBoardTool(registry: WorkspaceRegistry, args: Record<string, any>, exec: any): Promise<string> {
+  const { runtime, actor } = await resolveToolContext(registry, exec);
+  if (args.title !== undefined && args.title !== null && typeof args.title !== 'string') {
+    throw new ToolIssue('INVALID_ARGS', 'title 必须是字符串');
+  }
+  if (args.id !== undefined && args.id !== null && typeof args.id !== 'string') {
+    throw new ToolIssue('INVALID_ARGS', 'id 必须是字符串');
+  }
+  if (args.template !== undefined && args.template !== null && args.template !== 'blank' && args.template !== 'pipeline') {
+    throw new ToolIssue('INVALID_ARGS', 'template 必须是 blank 或 pipeline');
+  }
+  for (const key of ['groups', 'nodes', 'edges'] as const) {
+    if (args[key] !== undefined && args[key] !== null && !Array.isArray(args[key])) {
+      throw new ToolIssue('INVALID_ARGS', `${key} 必须是数组`);
+    }
+  }
+  if (args.auto_layout !== undefined && args.auto_layout !== null && typeof args.auto_layout !== 'boolean') {
+    throw new ToolIssue('INVALID_ARGS', 'auto_layout 必须是布尔值');
+  }
+  const input: BoardCreateRequest = {
+    ...(typeof args.title === 'string' ? { title: args.title } : {}),
+    ...(typeof args.id === 'string' ? { id: args.id } : {}),
+    ...(args.template === 'blank' || args.template === 'pipeline' ? { template: args.template } : {}),
+    ...(Array.isArray(args.groups) ? { groups: args.groups } : {}),
+    ...(Array.isArray(args.nodes) ? { nodes: args.nodes } : {}),
+    ...(Array.isArray(args.edges) ? { edges: args.edges } : {}),
+    ...(typeof args.auto_layout === 'boolean' ? { auto_layout: args.auto_layout } : {}),
+  };
+  const result = await runtime.store.createBoardForAgent(input, actor);
+  runtime.syncWatchers();
+  if (!result.ok || !result.board) {
+    return safeStringify({ ok: false, error: result.error ?? { code: 'INTERNAL_ERROR', message: '创建画板失败' } });
+  }
+  const snapshot = await runtime.store.getSnapshot(result.board.id, actor);
+  return safeStringify({
+    ok: true,
+    board: result.board,
+    rev: snapshot.rev,
+    auto_layout: result.auto_layout === true,
+    counts: {
+      nodes: snapshot.nodes.length,
+      edges: snapshot.edges.length,
+      groups: (snapshot.layout.groups ?? []).length,
+    },
+    groups: compactGroups(snapshot),
+    nodes: snapshot.nodes.map((node) => ({
+      id: node.id,
+      title: node.title,
+      kind: node.kind,
+      status: node.status,
+      owner_session: node.owner_session ?? null,
+      group_id: node.group_id ?? null,
+    })),
+    edges: compactEdges(snapshot.edges),
+  });
+}
+
+async function autoLayoutTool(registry: WorkspaceRegistry, args: Record<string, any>, exec: any): Promise<string> {
+  const { runtime, actor } = await resolveToolContext(registry, exec);
+  const boardId = await resolveBoard(runtime, args.board_id);
+  let direction: 'RIGHT' | 'DOWN' = 'RIGHT';
+  if (args.direction !== undefined && args.direction !== null) {
+    if (args.direction !== 'RIGHT' && args.direction !== 'DOWN') {
+      throw new ToolIssue('INVALID_ARGS', 'direction 必须是 RIGHT 或 DOWN');
+    }
+    direction = args.direction;
+  }
+  let baseRev: number | undefined;
+  if (args.base_rev !== undefined && args.base_rev !== null) {
+    if (typeof args.base_rev !== 'number' || !Number.isFinite(args.base_rev)) {
+      throw new ToolIssue('INVALID_BASE_REV', 'base_rev 必须是数字');
+    }
+    baseRev = args.base_rev;
+  }
+  const result = await runtime.store.autoLayout(
+    boardId,
+    { direction, ...(baseRev !== undefined ? { base_rev: baseRev } : {}) },
+    actor,
+  );
+  runtime.syncWatchers();
+  if (!result.ok) return safeStringify(result);
+  const snapshot = await runtime.store.getSnapshot(boardId, actor);
+  const check = checkLayout(snapshot.graph, snapshot.layout);
+  return safeStringify({
+    ...result,
+    board_id: boardId,
+    layout_check: {
+      overlaps: check.overlaps?.length ?? 0,
+      out_of_bounds: check.out_of_bounds?.length ?? 0,
+      crossings: check.crossings?.length ?? 0,
+      dangling_edges: check.dangling_edges?.length ?? 0,
+    },
+    counts: {
+      nodes: snapshot.nodes.length,
+      edges: snapshot.edges.length,
+      groups: (snapshot.layout.groups ?? []).length,
+    },
+  });
+}
+
 // ---------------------------------------------------------------------------
 // Registration
 // ---------------------------------------------------------------------------
@@ -654,9 +1504,9 @@ const READ_PARAMS = {
   properties: {
     view: {
       type: 'string',
-      enum: ['summary', 'subgraph', 'node_detail', 'layout', 'proposals'],
+      enum: ['briefing', 'summary', 'subgraph', 'node_detail', 'layout', 'proposals'],
       description:
-        '视图：summary=画板+节点/边拓扑；subgraph=某节点邻域（需 node_id/depth）；node_detail=节点正文+批注+产出清单（需 node_id）；layout=坐标与分组；proposals=待审提议与预览',
+        '视图：briefing=态势简报（进度、可执行 ready、阻塞/失败原因、待审批门、待审提议/预览数、最近 10 条变更）；summary=紧凑拓扑（节点/边/分组进度/便签，无坐标）；subgraph=某节点邻域（需 node_id/depth）；node_detail=节点正文+批注+产出清单（需 node_id）；layout=坐标与分组；proposals=待审提议与预览',
     },
     board_id: { type: 'string', description: '画板 id；省略则使用默认画板' },
     node_id: { type: 'string', description: 'subgraph / node_detail 视图必填' },
@@ -673,11 +1523,15 @@ const PATCH_PARAMS = {
     base_rev: { type: 'number', description: '读取时的画板 rev；不一致会返回 CONFLICT 错误' },
     ops: {
       type: 'array',
-      items: { type: 'object', additionalProperties: true },
+      items: OP_ITEMS_SCHEMA,
       description:
-        '声明式操作数组（CanvasOp）。常用：add_node / update_node / update_node_body / replace_node_lines / remove_node / add_edge / update_edge / set_node_layout / add_group / set_frozen / attach_artifact / gate_decision / append_directive 等',
+        '声明式操作数组（CanvasOp）。oneOf 精确列出 12 种高频操作：add_node / update_node / update_node_body / replace_node_lines / add_edge / update_edge / remove_edge / add_group / set_node_layout / attach_artifact / append_directive / gate_decision；冻结/解冻仅人类可在画布上操作，不提供给 Agent 工具。',
     },
     ticket_id: { type: 'string', description: '人类指派签发的一次性票据 id；修改必须落在票据范围内' },
+    auto_layout: {
+      type: 'boolean',
+      description: '为 true 时在本次 patch 提交内按分组复合 ELK 自动排版整板（需要 layout.write；批量增删节点/连线后推荐；带 ticket_id 时不可用，请改用 canvas_auto_layout）',
+    },
   },
   required: ['ops'],
   additionalProperties: false,
@@ -691,8 +1545,8 @@ const PROPOSE_PARAMS = {
     requested_scope: { type: 'string', description: '期望的授权范围（可选，如 group:grp_stage1 / node:x）' },
     ops: {
       type: 'array',
-      items: { type: 'object', additionalProperties: true },
-      description: '同 canvas_patch 的 ops 数组',
+      items: OP_ITEMS_SCHEMA,
+      description: '同 canvas_patch 的 ops 数组（oneOf 列出 12 种高频操作结构）',
     },
     base_rev: { type: 'number', description: '读取时的画板 rev（可选）' },
   },
@@ -774,7 +1628,7 @@ export function registerAgentTools(deps: {
       name: 'canvas_list_boards',
       definition: makeTool(
         'canvas_list_boards',
-        '列出当前工作区的协作画布：画板 id、标题、节点进度、是否暂停、默认画板，以及当前会话在每个画板的角色与能力。',
+        '列出当前工作区的协作画布（id、标题、进度、暂停、默认画板）及当前会话在每个画板的角色/能力。协作闭环：canvas_list_boards → canvas_read(view="briefing") 看态势或 view="summary" 看拓扑 → 改动前用 node_detail 读目标节点 → canvas_patch 更新状态/摘要/产出（或 canvas_note_append 追加评审结论）→ 结构修改无权限时用 canvas_propose；工作区还没有画板时可用 canvas_create_board 建板。',
         EMPTY_OBJECT,
         (_args, exec) => listBoardsTool(registry, exec),
       ),
@@ -783,25 +1637,43 @@ export function registerAgentTools(deps: {
       name: 'canvas_read',
       definition: makeTool(
         'canvas_read',
-        '读取协作画布（分层视图，避免上下文爆炸）：view=summary 返回画板拓扑（节点/边，不含图片二进制）；subgraph 返回某节点 depth 层邻域；node_detail 返回节点正文、front matter、批注、指令与产出图元数据；layout 返回坐标/分组；proposals 返回待审提议与预览。修改前先用 node_detail 读取目标节点完整正文。',
+        '分层读取协作画布（避免上下文爆炸）；先用 canvas_list_boards 确认画板，读取后按需用 canvas_patch / canvas_note_append / canvas_propose：view=briefing 返回行动导向态势简报（进度、ready 可执行节点含 owner_session、阻塞/失败原因、waiting_review 待审批门、待审提议/预览数、最近 10 条 ops.jsonl 变更摘要）；view=summary 返回紧凑拓扑、分组进度（id/label/collapsed/frozen/member_count/done_count）与便签（id/text），不含坐标与正文；subgraph 节点邻域；node_detail 读取节点正文/front matter/批注/指令/产出（修改前先读它）；layout 返回坐标/分组；proposals 返回待审提议与预览。先 briefing/summary 定位，再按需 node_detail。',
         READ_PARAMS,
         (args, exec) => readTool(registry, args, exec),
+      ),
+    },
+    {
+      name: 'canvas_create_board',
+      definition: makeTool(
+        'canvas_create_board',
+        '用 canvas_create_board 创建项目工作流画板（新建前可先 canvas_list_boards 查看）：可用 template=pipeline（规划→执行→验收 3 节点起步）或直接传入 groups / nodes / edges 一次创建初始工作流，默认自动分组复合排版（auto_layout=true）。工作区尚无画板时任何会话可直接创建；已有画板时当前会话需具备 topology.write（open 模式自动具备，或由人类角色/授权），否则会被拒绝并提示改用 canvas_propose 或请人类创建/授权。',
+        CREATE_PARAMS,
+        (args, exec) => createBoardTool(registry, args, exec),
       ),
     },
     {
       name: 'canvas_patch',
       definition: makeTool(
         'canvas_patch',
-        '用声明式操作修改协作画布（节点、正文、边、布局、状态、产出图、审批门等）。必须带 base_rev 做并发校验；Git 式返回 PatchResult（含 error / out_of_scope / ticket）。若人类在画布上指派了任务，会带 ticket_id，修改必须严格落在票据范围内；越界操作会被拆出为待审 Proposal。不要直接编辑画板节点的 .md 文件。',
+        '用声明式操作修改协作画布（节点属性/正文、连线、分组、布局、产出物、指令、审批门）。ops 的 oneOf 列出 12 种高频操作的精确字段；结构不合法会返回 INVALID_OP 并在 error.details 给出 op_index / expected_fields / field_hints。必须带 base_rev 做并发校验；批量增删节点/连线后建议传 auto_layout=true（或随后调用 canvas_auto_layout）自动整理整板；带 ticket_id 时修改必须严格落在票据范围且不能同时自动排版。不要直接编辑节点的 .md 文件；冻结/解冻仅由人类在画布上操作。',
         PATCH_PARAMS,
         (args, exec) => patchTool(registry, args, exec),
+      ),
+    },
+    {
+      name: 'canvas_auto_layout',
+      definition: makeTool(
+        'canvas_auto_layout',
+        '对整张画板执行确定性的分组复合 ELK 自动排版：组内排布 → 计算分组包围盒 → 组间排列，保证节点位于所属分组内且不重叠；返回 PatchResult 与 layout_check（overlaps/out_of_bounds/crossings/dangling_edges）。需要 layout.write 权限，遵守冻结与并发 base_rev（冲突返回 CONFLICT）；适合在 canvas_patch 批量增删节点/连线之后一步整理（也可直接在 canvas_patch 传 auto_layout=true），整理后用 canvas_layout_check 复核。',
+        AUTO_LAYOUT_PARAMS,
+        (args, exec) => autoLayoutTool(registry, args, exec),
       ),
     },
     {
       name: 'canvas_propose',
       definition: makeTool(
         'canvas_propose',
-        '提交一组带理由的变更提议，等待人类在画布上批准（once / grant / reject）。只读会话也可调用；适用于需要人类审批的较大改动。',
+        '提交一组带理由的变更提议，等待人类在画布上审批（once / grant / reject）。只读会话也可使用；当缺少 topology.write 或希望人类先确认较大结构改动时，用它代替 canvas_patch。ops 使用与 canvas_patch 相同的 oneOf 结构（12 种高频操作），结构不合法同样返回 INVALID_OP 与字段提示。',
         PROPOSE_PARAMS,
         (args, exec) => proposeTool(registry, args, exec),
       ),
@@ -810,7 +1682,7 @@ export function registerAgentTools(deps: {
       name: 'canvas_note_append',
       definition: makeTool(
         'canvas_note_append',
-        '向节点追加结构化批注 / 评审结论（写入 nodes/<id>.notes.jsonl 侧车文件）。kind 可为 comment / review / qc / instruction；verdict 可为 pass / fail / info。',
+        '向节点追加侧车批注 / 评审结论（nodes/<id>.notes.jsonl）。kind=comment/qc/instruction/review，verdict=pass/fail/info（review/qc 或带 verdict 需要 review.write）。标准闭环：读取节点并检查后，用本工具写评审结论，再用 canvas_patch 更新节点状态/摘要或让自动流转接手。',
         NOTE_PARAMS,
         (args, exec) => noteAppendTool(registry, args, exec),
       ),
@@ -819,7 +1691,7 @@ export function registerAgentTools(deps: {
       name: 'canvas_layout_check',
       definition: makeTool(
         'canvas_layout_check',
-        '纯计算几何体检：返回重叠节点对、越出分组的节点、交叉边、悬空边及建议坐标（suggestions），供绘图 agent 调整布局，无需无头浏览器。',
+        '纯计算几何体检：返回重叠节点对、越出分组的节点、交叉边、悬空边及建议坐标（suggestions），供排版前后校验，无需无头浏览器；发现重叠/越界并需要自动整理时调用 canvas_auto_layout。',
         LAYOUT_PARAMS,
         (args, exec) => layoutCheckTool(registry, args, exec),
       ),

@@ -65,10 +65,12 @@ afterEach(async () => {
 });
 
 describe('agent tools: registration', () => {
-  it('registers all six canvas_* tools with valid schemas and text rendering', async () => {
+  it('registers all eight canvas_* tools with valid schemas and text rendering', async () => {
     const names = [...host.tools.keys()].sort();
     expect(names).toEqual(
       [
+        'canvas_auto_layout',
+        'canvas_create_board',
         'canvas_layout_check',
         'canvas_list_boards',
         'canvas_note_append',
@@ -90,6 +92,7 @@ describe('agent tools: registration', () => {
     // No tool may require human-only semantics: read/patch parameter schemas are object-rooted.
     expect(host.tools.get('canvas_patch').parameters.required).toContain('ops');
     expect(host.tools.get('canvas_read').parameters.properties.view.enum).toEqual([
+      'briefing',
       'summary',
       'subgraph',
       'node_detail',
@@ -678,7 +681,7 @@ describe('plugin activation robustness', () => {
     try {
       // No webServer: route registration is skipped, tools still registered.
       expect(minimal.routes).toHaveLength(0);
-      expect(minimal.tools.size).toBe(6);
+      expect(minimal.tools.size).toBe(8);
       // No sessionController: tools resolve workspace from fs cwd only and still work.
       const result = await runTool(
         minimal.tools,

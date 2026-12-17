@@ -21,9 +21,13 @@ import {
   GRAPH_START,
   LAYOUT_SCHEMA_VERSION,
   type AclConfig,
+  type ActivityActor,
+  type ActivityEntry,
+  type ActivitySource,
   type Alert,
   type ArtifactInput,
   type AssignResult,
+  type BoardActivityResult,
   type BoardCreateRequest,
   type BoardCreateResult,
   type BoardGraph,
@@ -148,6 +152,7 @@ import {
 } from './permissions';
 import { TicketStore, splitOpsByTicket } from './tickets';
 import { computeAutoLayout, fallbackGridLayout } from './layout';
+import { computeBoardLayout } from './arrange';
 import { checkLayout } from './layout-check';
 import { toJsonCanvas } from './canvas-export';
 
@@ -203,7 +208,7 @@ const ALL_CAPABILITIES: Capability[] = [
   'admin',
 ];
 
-type HistorySource = 'patch' | 'preview_accept' | 'undo' | 'redo' | 'automation';
+type HistorySource = ActivitySource;
 
 interface HistoryRecord {
   id: string;
@@ -212,6 +217,7 @@ interface HistoryRecord {
   actor: PatchActor;
   source: HistorySource;
   ops?: CanvasOp[];
+  changes?: string[];
   ticket_id?: string;
   undoable: boolean;
   before?: Record<string, string | null>;
@@ -366,6 +372,36 @@ function errorObject(code: string, message: string, details?: Record<string, unk
     ...(currentRev !== undefined ? { current_rev: currentRev } : {}),
   };
 }
+
+function clipActivityText(value: unknown, max: number): string {
+  const text = typeof value === 'string' ? value : String(value ?? '');
+  const compact = text.replace(/\s+/g, ' ').trim();
+  return compact.length <= max ? compact : `${compact.slice(0, max)}…`;
+}
+
+function activityNodeIdFromRel(rel: string): string | null {
+  const match = /(?:^|\/)nodes\/([^/]+)\.md$/.exec(rel);
+  return match && match[1] ? match[1] : null;
+}
+
+function normalizeActivityActor(value: unknown, fallback: ActivityActor): ActivityActor {
+  if (!isRecord(value)) return fallback;
+  const rawKind = value.kind;
+  const kind: ActivityActor['kind'] =
+    rawKind === 'human' || rawKind === 'session' || rawKind === 'system' ? rawKind : fallback.kind;
+  const actor: ActivityActor = { kind };
+  if (typeof value.session_id === 'string' && value.session_id) actor.session_id = value.session_id;
+  if (typeof value.name === 'string' && value.name) actor.name = value.name;
+  if (typeof value.role === 'string' && value.role) actor.role = value.role;
+  return actor;
+}
+
+const NOTE_KIND_ACTIVITY_LABEL: Record<string, string> = {
+  comment: '批注',
+  review: '评审结论',
+  qc: '质检意见',
+  instruction: '指令',
+};
 
 function posixNormalize(rel: string): string {
   return path.posix.normalize(rel.replace(/\\/g, '/')).replace(/^\.\//, '');
@@ -1753,6 +1789,7 @@ export class WorkspaceStore {
       actor: meta.actor,
       source: meta.source,
       ...(meta.ops && meta.ops.length > 0 ? { ops: meta.ops } : {}),
+      ...(meta.changes && meta.changes.length > 0 ? { changes: meta.changes } : {}),
       ...(meta.ticket_id ? { ticket_id: meta.ticket_id } : {}),
       undoable,
       ...(undoable ? { before: finalBefore, after } : {}),
@@ -2792,6 +2829,35 @@ export class WorkspaceStore {
     };
   }
 
+  private checkAutoLayoutPermission(state: BoardState, ctx: VirtualContext, actor: PatchActor): CanvasError | null {
+    if (actor.kind === 'human' || actor.kind === 'system') return null;
+    const query: PermissionQuery = { ...this.queryFor(state), graph: ctx.graph, layout: ctx.layout };
+    for (const group of ctx.layout.groups) {
+      const decision = can(actor, 'layout.write', { groupId: group.id }, query);
+      if (!decision.allowed) {
+        return errorObject(decision.code ?? 'FORBIDDEN', `自动排版需要对分组 ${group.id} 的 layout.write 权限：${decision.reason ?? '缺少授权'}`);
+      }
+    }
+    for (const node of ctx.graph.nodes) {
+      const vnode = ctx.nodes.get(node.id);
+      const target: PermissionTarget = {
+        nodeId: node.id,
+        node: {
+          id: node.id,
+          kind: (typeof node.kind === 'string' ? node.kind : 'step') as NodeKind,
+          tags: vnode?.parsed?.tags ?? [],
+          owner_session: vnode?.parsed?.owner_session ?? null,
+          group_id: ctx.layout.nodes[node.id]?.group_id ?? null,
+        },
+      };
+      const decision = can(actor, 'layout.write', target, query);
+      if (!decision.allowed) {
+        return errorObject(decision.code ?? 'FORBIDDEN', `自动排版需要对节点 ${node.id} 的 layout.write 权限：${decision.reason ?? '缺少授权'}`);
+      }
+    }
+    return null;
+  }
+
   private checkOpPermissions(
     state: BoardState,
     actor: PatchActor,
@@ -3017,6 +3083,198 @@ export class WorkspaceStore {
     });
   }
 
+  /**
+   * Read-only collaboration activity feed: newest-first merge of `ops.jsonl`
+   * change records and node `notes.jsonl` entries. No raw file contents or
+   * geometry are exposed; `limit` is clamped to 1..200.
+   */
+  async getBoardActivity(
+    boardId: string | undefined,
+    options: { limit?: number; include_notes?: boolean } = {},
+  ): Promise<BoardActivityResult> {
+    return this.enqueue(async () => {
+      const state = await this.requireBoardState(boardId);
+      if (await this.refreshBoardIfStale(state)) await this.runAutomation(state);
+      const includeNotes = options.include_notes !== false;
+      const rawLimit = Number(options.limit ?? 30);
+      const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(200, Math.floor(rawLimit))) : 30;
+      const entries: ActivityEntry[] = [];
+      const opsText = (await this.readText(state.opsRel)) ?? '';
+      for (const line of opsText.split(/\r?\n/)) {
+        if (!line.trim()) continue;
+        let raw: any;
+        try {
+          raw = JSON.parse(line);
+        } catch {
+          continue;
+        }
+        if (!isRecord(raw)) continue;
+        const source: ActivitySource =
+          raw.source === 'patch' ||
+          raw.source === 'preview_accept' ||
+          raw.source === 'undo' ||
+          raw.source === 'redo' ||
+          raw.source === 'automation'
+            ? raw.source
+            : 'patch';
+        const fallbackActor: ActivityActor =
+          source === 'automation'
+            ? { kind: 'system', name: 'automation' }
+            : { kind: 'human', name: 'human' };
+        const actor = normalizeActivityActor(raw.actor, fallbackActor);
+        const recordOps: CanvasOp[] = Array.isArray(raw.ops)
+          ? (raw.ops.filter((item: unknown): item is CanvasOp => isRecord(item) && typeof item.op === 'string') as CanvasOp[])
+          : [];
+        const nodeIds: string[] = [];
+        const pushNodeId = (id: unknown) => {
+          if (typeof id === 'string' && id !== '' && !nodeIds.includes(id)) nodeIds.push(id);
+        };
+        for (const op of recordOps) {
+          for (const nodeId of this.opReferencedNodeIds(op)) pushNodeId(nodeId);
+        }
+        for (const container of [raw.after, raw.before]) {
+          if (!isRecord(container)) continue;
+          for (const rel of Object.keys(container)) pushNodeId(activityNodeIdFromRel(rel));
+        }
+        if (Array.isArray(raw.changes)) {
+          for (const change of raw.changes) {
+            if (typeof change === 'string' && change.startsWith('auto:')) pushNodeId(change.slice(5));
+          }
+        }
+        let summary = '';
+        if (recordOps.length > 0) {
+          const parts: string[] = [];
+          for (const op of recordOps.slice(0, 3)) {
+            try {
+              parts.push(describeOp(op, { graph: state.graph, layout: state.layout }).summary);
+            } catch {
+              parts.push(typeof (op as any).op === 'string' ? String((op as any).op) : '操作');
+            }
+          }
+          summary = parts.join('；');
+          if (recordOps.length > 3) summary += ` 等 ${recordOps.length} 项`;
+        } else if (source === 'automation') {
+          summary = nodeIds.length > 0 ? `自动推进 ${nodeIds.length} 个节点` : '自动更新画板';
+        } else if (source === 'undo') {
+          summary = nodeIds.length > 0 ? `撤销变更（涉及 ${nodeIds.length} 个节点）` : '撤销上一步变更';
+        } else if (source === 'redo') {
+          summary = nodeIds.length > 0 ? `重做变更（涉及 ${nodeIds.length} 个节点）` : '重做变更';
+        } else if (source === 'preview_accept') {
+          summary = nodeIds.length > 0 ? `接受预览并写入 ${nodeIds.length} 个节点` : '接受预览并写入';
+        } else if (nodeIds.length > 0) {
+          summary = `更新节点 ${nodeIds.slice(0, 3).join('、')}${nodeIds.length > 3 ? ' 等' : ''}`;
+        } else {
+          summary = '更新画板';
+        }
+        const entry: ActivityEntry = {
+          id: typeof raw.id === 'string' && raw.id ? raw.id : `op_${entries.length}`,
+          kind: 'change',
+          ts: typeof raw.ts === 'string' && raw.ts ? raw.ts : new Date(0).toISOString(),
+          actor,
+          source,
+          node_ids: nodeIds,
+          summary,
+        };
+        if (typeof raw.rev === 'number' && Number.isFinite(raw.rev)) entry.rev = raw.rev;
+        if (nodeIds[0]) entry.node_id = nodeIds[0];
+        if (recordOps.length > 0) entry.ops = recordOps.map((op) => op.op);
+        if (typeof raw.ticket_id === 'string' && raw.ticket_id) entry.ticket_id = raw.ticket_id;
+        entries.push(entry);
+      }
+      if (includeNotes) {
+        for (const node of state.nodes.values()) {
+          for (const note of node.notes ?? []) {
+            const noteActor: ActivityActor =
+              note.author.kind === 'session'
+                ? {
+                    kind: 'session',
+                    ...(note.author.session_id ? { session_id: note.author.session_id } : {}),
+                    ...(note.author.role ? { role: note.author.role } : {}),
+                  }
+                : note.author.kind === 'system'
+                  ? { kind: 'system', ...(note.author.name ? { name: note.author.name } : {}) }
+                  : { kind: 'human', ...(note.author.name ? { name: note.author.name } : {}) };
+            const label = NOTE_KIND_ACTIVITY_LABEL[note.kind] ?? note.kind;
+            const verdictPart = note.verdict ? `（${note.verdict}）` : '';
+            entries.push({
+              id: note.id,
+              kind: 'note',
+              ts: note.ts,
+              actor: noteActor,
+              node_id: note.node_id,
+              node_ids: [note.node_id],
+              summary: `${label}${verdictPart}：${clipActivityText(note.text, 120)}`,
+              note_kind: note.kind,
+              ...(note.verdict ? { verdict: note.verdict } : {}),
+              text: clipActivityText(note.text, 800),
+            });
+          }
+        }
+      }
+      entries.sort((a, b) => {
+        if (a.ts !== b.ts) return a.ts < b.ts ? 1 : -1;
+        const revDiff = (b.rev ?? 0) - (a.rev ?? 0);
+        if (revDiff !== 0) return revDiff;
+        return a.id < b.id ? 1 : a.id > b.id ? -1 : 0;
+      });
+      return { board_id: state.meta.id, rev: state.rev, entries: entries.slice(0, limit) };
+    });
+  }
+
+  /**
+   * Recompute the grouped compound layout and persist it as a declarative
+   * `set_layout` patch (so permissions, freeze checks and rev/CAS apply).
+   */
+  async autoLayout(
+    boardId: string | undefined,
+    options: { direction?: 'RIGHT' | 'DOWN'; base_rev?: number } = {},
+    actor: PatchActor,
+  ): Promise<PatchResult> {
+    const direction: 'RIGHT' | 'DOWN' = options.direction === 'DOWN' ? 'DOWN' : 'RIGHT';
+    let computed: { boardId: string; rev: number; op: CanvasOp } | null = null;
+    try {
+      computed = await this.enqueue(async () => {
+        const state = await this.requireBoardState(boardId);
+        if (await this.refreshBoardIfStale(state)) await this.runAutomation(state);
+        const arranged = await computeBoardLayout(state.graph, state.layout, { direction });
+        const op: CanvasOp = {
+          op: 'set_layout',
+          nodes: state.graph.nodes.map((node) => {
+            const rect = arranged.nodes[node.id];
+            return {
+              id: node.id,
+              ...(rect ? { x: rect.x, y: rect.y, width: rect.width, height: rect.height } : {}),
+              group_id: arranged.nodes[node.id]?.group_id ?? null,
+            };
+          }),
+          groups: arranged.groups.map((group) => ({
+            id: group.id,
+            x: group.x,
+            y: group.y,
+            width: group.width,
+            height: group.height,
+            collapsed: group.collapsed === true,
+          })),
+        };
+        return { boardId: state.meta.id, rev: state.rev, op };
+      });
+    } catch (error: any) {
+      return {
+        ok: false,
+        applied: false,
+        board_id: boardId ?? '',
+        error: errorObject(error?.code ?? 'BOARD_NOT_FOUND', String(error?.message ?? error)),
+      };
+    }
+    if (!computed) {
+      return { ok: false, applied: false, board_id: boardId ?? '', error: errorObject('INTERNAL_ERROR', '自动排版计算失败') };
+    }
+    return this.patch(computed.boardId, [computed.op], {
+      actor,
+      base_rev: options.base_rev ?? computed.rev,
+    });
+  }
+
   private virtualNodeFromState(state: BoardState, nodeId: string): GraphNode {
     return state.graph.nodes.find((node) => node.id === nodeId) ?? { id: nodeId, kind: 'step' };
   }
@@ -3193,6 +3451,41 @@ export class WorkspaceStore {
       this.log.error?.('[weaveflow] op simulation failed', error);
       return { ok: false, applied: false, board_id: bid, rev: state.rev, error: errorObject('INVALID_REQUEST', String(error?.message ?? error)), ...(ticket ? { ticket } : {}) };
     }
+    // Optional grouped auto layout in the same atomic commit. Tickets stay
+    // strictly scope-locked, so combining auto_layout with a ticket is rejected.
+    if (options.auto_layout === true) {
+      if (options.ticket_id) {
+        return {
+          ok: false,
+          applied: false,
+          board_id: bid,
+          rev: state.rev,
+          error: errorObject('INVALID_REQUEST', 'ticket 作用域内不支持 auto_layout；请先在票据范围内完成修改，再通过 canvas_auto_layout 整理布局'),
+          ...(ticket ? { ticket } : {}),
+        };
+      }
+      const layoutError = this.checkAutoLayoutPermission(state, ctx, actor);
+      if (layoutError) {
+        return { ok: false, applied: false, board_id: bid, rev: state.rev, error: layoutError };
+      }
+      try {
+        const arranged = await computeBoardLayout(ctx.graph, ctx.layout, { direction: 'RIGHT' });
+        ctx.layout = arranged;
+        ctx.layoutDirty = true;
+        for (const node of ctx.graph.nodes) ctx.touchedNodeIds.add(node.id);
+        for (const group of ctx.layout.groups) ctx.touchedGroupIds.add(group.id);
+        ctx.changes.push(`自动排版：${ctx.graph.nodes.length} 个节点、${ctx.layout.groups.length} 个分组`);
+      } catch (error: any) {
+        return {
+          ok: false,
+          applied: false,
+          board_id: bid,
+          rev: state.rev,
+          error: errorObject('INVALID_REQUEST', `自动排版失败：${String(error?.message ?? error)}`),
+        };
+      }
+    }
+
     let finalized: Awaited<ReturnType<WorkspaceStore['finalizeVirtual']>>;
     try {
       finalized = await this.finalizeVirtual(ctx);
@@ -3519,121 +3812,376 @@ export class WorkspaceStore {
       if (actor.kind !== 'human' && actor.kind !== 'system') {
         return { ok: false, error: errorObject('FORBIDDEN', '只有人类可以创建画板') };
       }
+      return this.createBoardInternal(input, actor);
+    });
+  }
+
+  /**
+   * Session/agent entry for `canvas_create_board`:
+   * - no boards in the workspace yet → bootstrap allowed (nothing to authorize
+   *   against);
+   * - otherwise the session needs `topology.write` on at least one existing
+   *   board (open mode grants all non-admin capabilities implicitly; role /
+   *   grant based modes require an explicit grant).
+   * Human/system callers always pass through.
+   */
+  async createBoardForAgent(input: BoardCreateRequest, actor: PatchActor): Promise<BoardCreateResult> {
+    return this.enqueue(async () => {
+      if (actor.kind === 'human' || actor.kind === 'system') return this.createBoardInternal(input, actor);
       await this.ensureInternal();
       const index = await this.ensureIndex();
       await this.ensureRoles();
-      const rawTitle = String(input.title ?? '').trim();
-      const title = rawTitle || '未命名画板';
-      let id: string;
-      if (input.id !== undefined && String(input.id).trim() !== '') {
-        const normalized = normalizeBoardId(input.id);
-        if (!normalized) return { ok: false, error: errorObject('INVALID_REQUEST', '画板 id 只能包含字母、数字、下划线和连字符') };
-        if (index.boards.some((board) => board.id === normalized)) {
-          return { ok: false, error: errorObject('BOARD_EXISTS', `画板 id 已存在：${normalized}`) };
-        }
-        id = normalized;
-      } else {
-        const base = slugify(title, 'board').replace(/[^a-zA-Z0-9\u4e00-\u9fff-]/g, '-').replace(/^-+|-+$/g, '') || 'board';
-        let candidate = /^[a-zA-Z0-9]/.test(base) ? base.slice(0, 40) : `board-${randomTag().slice(0, 6)}`;
-        candidate = candidate.replace(/[^a-zA-Z0-9_-]/g, '-').replace(/-+/g, '-').replace(/^-+|-+$/g, '') || `board-${randomTag().slice(0, 6)}`;
-        let suffix = 2;
-        while (index.boards.some((board) => board.id === candidate)) {
-          candidate = `${candidate.slice(0, 36)}-${suffix}`;
-          suffix += 1;
-        }
-        id = candidate;
-      }
-      let boardPath: string;
-      if (input.path !== undefined && String(input.path).trim() !== '') {
-        boardPath = posixNormalize(String(input.path).trim());
-        if (!isInsideRel(boardPath) || boardPath.startsWith(CANVAS_DIR) || boardPath.split('/').includes('..')) {
-          return { ok: false, error: errorObject('INVALID_PATH', '画板路径必须位于工作区内') };
-        }
-      } else {
-        boardPath = `workflows/${id}`;
-      }
-      if (fs.existsSync(this.abs(`${boardPath}/BOARD.md`))) {
-        return { ok: false, error: errorObject('BOARD_EXISTS', `目录已存在画板文件：${boardPath}`) };
-      }
-      const graph: BoardGraph = {
-        schema_version: 1,
-        board_id: id,
-        paused: false,
-        title,
-        nodes: [],
-        edges: [],
-        automation: { auto_advance: true },
-      };
-      const files: { id: string; title: string; rel: string; body?: string; kind?: NodeKind; gate_mode?: string; status?: NodeStatus }[] = [];
-      const seenNodeIds = new Set<string>();
-      for (const rawFile of input.files ?? []) {
-        const rel = posixNormalize(String(rawFile));
-        if (!isInsideRel(rel) || !rel.toLowerCase().endsWith('.md')) continue;
-        if (!fs.existsSync(this.abs(rel))) continue;
-        let base = slugify(path.posix.basename(rel, '.md'), 'node').replace(/[^a-zA-Z0-9\u4e00-\u9fff_.-]/g, '-');
-        if (!/^[a-zA-Z0-9\u4e00-\u9fff]/.test(base)) base = `n-${base}`;
-        let nodeId = base;
-        let suffix = 2;
-        while (seenNodeIds.has(nodeId)) {
-          nodeId = `${base}-${suffix}`;
-          suffix += 1;
-        }
-        seenNodeIds.add(nodeId);
-        let titleText = path.posix.basename(rel, '.md');
-        try {
-          const raw = await fsp.readFile(this.abs(rel), 'utf8');
-          const h1 = /^#\s+(.+?)\s*#*\s*$/m.exec(raw);
-          if (h1) titleText = h1[1].trim();
-          const fm = /^---\r?\n([\s\S]*?)\r?\n---/.exec(raw);
-          if (fm && !h1) {
-            const t = /^title:\s*["']?(.+?)["']?\s*$/m.exec(fm[1] ?? '');
-            if (t) titleText = t[1].trim();
+      if (index.boards.length > 0) {
+        let allowed = false;
+        let lastReason = '缺少 topology.write 权限';
+        for (const meta of index.boards) {
+          try {
+            const state = await this.ensureBoardState(meta);
+            const decision = can(actor, 'topology.write', { boardLevel: true }, this.queryFor(state));
+            if (decision.allowed) {
+              allowed = true;
+              break;
+            }
+            if (decision.reason) lastReason = decision.reason;
+          } catch {
+            // Unreadable boards do not block an otherwise authorized session.
           }
-        } catch {
-          /* keep filename title */
         }
-        files.push({ id: nodeId, title: titleText, rel, kind: 'step' });
-      }
-      // Optional demo pipeline template.
-      if ((input.template ?? 'blank') === 'pipeline' && files.length === 0) {
-        files.push({ id: 'plan', title: '规划', rel: '', kind: 'step', status: 'pending', body: '# 规划\n\n明确目标、输入与验收标准，输出执行计划。\n' });
-        files.push({ id: 'execute', title: '执行', rel: '', kind: 'step', status: 'pending', body: '# 执行\n\n按计划产出结果，并在产出图或正文中给出可验证的结果。\n' });
-        files.push({ id: 'accept', title: '验收', rel: '', kind: 'gate', gate_mode: 'human', status: 'pending', body: '# 验收\n\n人工确认产出满足验收标准后放行。\n' });
-      }
-      const nodeWrites: { rel: string; content: string }[] = [];
-      for (const item of files) {
-        const graphNode: GraphNode = { id: item.id, kind: item.kind ?? 'step' };
-        let sourceRel: string;
-        if (item.rel === '') {
-          sourceRel = posixNormalize(path.posix.join(boardPath, 'nodes', `${item.id}.md`));
-          graphNode.title = item.title;
-          graphNode.source = `nodes/${item.id}.md`;
-          const content = createNodeMarkdown({
-            id: item.id,
-            title: item.title,
-            status: item.status ?? 'pending',
-            summary: '',
-            body: item.body ?? `# ${item.title}\n`,
-          });
-          nodeWrites.push({ rel: sourceRel, content });
-        } else {
-          sourceRel = item.rel;
-          graphNode.source = posixNormalize(item.rel);
-          graphNode.source_base = 'workspace';
+        if (!allowed) {
+          return {
+            ok: false,
+            error: errorObject(
+              'FORBIDDEN',
+              `当前会话缺少 topology.write 权限，无法创建新画板（${lastReason}）；可由人类在画布中创建，或授予 topology.write / 将 ACL 设为 open`,
+              { required: 'topology.write', boards: index.boards.length },
+            ),
+          };
         }
-        if (item.kind === 'gate') graphNode.gate_mode = item.gate_mode ?? 'human';
-        graph.nodes.push(graphNode);
       }
-      if (input.template === 'pipeline' && files.length === 3 && files.every((file) => file.rel === '')) {
-        graph.edges.push({ id: 'e_plan_execute', from: 'plan', to: 'execute', edge_type: 'normal' });
-        graph.edges.push({ id: 'e_execute_accept', from: 'execute', to: 'accept', edge_type: 'normal' });
+      return this.createBoardInternal(input, actor);
+    });
+  }
+
+  private async createBoardInternal(input: BoardCreateRequest, actor: PatchActor): Promise<BoardCreateResult> {
+    await this.ensureInternal();
+    const index = await this.ensureIndex();
+    await this.ensureRoles();
+    const rawTitle = String(input.title ?? '').trim();
+    const title = rawTitle || '未命名画板';
+    let id: string;
+    if (input.id !== undefined && String(input.id).trim() !== '') {
+      const normalized = normalizeBoardId(input.id);
+      if (!normalized) return { ok: false, error: errorObject('INVALID_REQUEST', '画板 id 只能包含字母、数字、下划线和连字符') };
+      if (index.boards.some((board) => board.id === normalized)) {
+        return { ok: false, error: errorObject('BOARD_EXISTS', `画板 id 已存在：${normalized}`) };
       }
-      const layout: LayoutData = { ...emptyLayout(0), ...fallbackGridLayout(graph) };
-      layout.rev = 0;
-      // No saved viewport: the client fits the whole board into the panel.
-      delete layout.viewport;
-      // A nicer default for tiny boards: vertical-ish columns with generous spacing.
-      if (graph.nodes.length > 0 && graph.nodes.length <= 8 && graph.edges.length === 0) {
+      id = normalized;
+    } else {
+      const base = slugify(title, 'board').replace(/[^a-zA-Z0-9\u4e00-\u9fff-]/g, '-').replace(/^-+|-+$/g, '') || 'board';
+      let candidate = /^[a-zA-Z0-9]/.test(base) ? base.slice(0, 40) : `board-${randomTag().slice(0, 6)}`;
+      candidate = candidate.replace(/[^a-zA-Z0-9_-]/g, '-').replace(/-+/g, '-').replace(/^-+|-+$/g, '') || `board-${randomTag().slice(0, 6)}`;
+      let suffix = 2;
+      while (index.boards.some((board) => board.id === candidate)) {
+        candidate = `${candidate.slice(0, 36)}-${suffix}`;
+        suffix += 1;
+      }
+      id = candidate;
+    }
+    let boardPath: string;
+    if (input.path !== undefined && String(input.path).trim() !== '') {
+      boardPath = posixNormalize(String(input.path).trim());
+      if (!isInsideRel(boardPath) || boardPath.startsWith(CANVAS_DIR) || boardPath.split('/').includes('..')) {
+        return { ok: false, error: errorObject('INVALID_PATH', '画板路径必须位于工作区内') };
+      }
+    } else {
+      boardPath = `workflows/${id}`;
+    }
+    if (fs.existsSync(this.abs(`${boardPath}/BOARD.md`))) {
+      return { ok: false, error: errorObject('BOARD_EXISTS', `目录已存在画板文件：${boardPath}`) };
+    }
+    const graph: BoardGraph = {
+      schema_version: 1,
+      board_id: id,
+      paused: false,
+      title,
+      nodes: [],
+      edges: [],
+      automation: { auto_advance: true },
+    };
+    const files: { id: string; title: string; rel: string; body?: string; kind?: NodeKind; gate_mode?: string; status?: NodeStatus }[] = [];
+    const seenNodeIds = new Set<string>();
+    for (const rawFile of input.files ?? []) {
+      const rel = posixNormalize(String(rawFile));
+      if (!isInsideRel(rel) || !rel.toLowerCase().endsWith('.md')) continue;
+      if (!fs.existsSync(this.abs(rel))) continue;
+      let base = slugify(path.posix.basename(rel, '.md'), 'node').replace(/[^a-zA-Z0-9\u4e00-\u9fff_.-]/g, '-');
+      if (!/^[a-zA-Z0-9\u4e00-\u9fff]/.test(base)) base = `n-${base}`;
+      let nodeId = base;
+      let suffix = 2;
+      while (seenNodeIds.has(nodeId)) {
+        nodeId = `${base}-${suffix}`;
+        suffix += 1;
+      }
+      seenNodeIds.add(nodeId);
+      let titleText = path.posix.basename(rel, '.md');
+      try {
+        const raw = await fsp.readFile(this.abs(rel), 'utf8');
+        const h1 = /^#\s+(.+?)\s*#*\s*$/m.exec(raw);
+        if (h1) titleText = h1[1].trim();
+        const fm = /^---\r?\n([\s\S]*?)\r?\n---/.exec(raw);
+        if (fm && !h1) {
+          const t = /^title:\s*["']?(.+?)["']?\s*$/m.exec(fm[1] ?? '');
+          if (t) titleText = t[1].trim();
+        }
+      } catch {
+        /* keep filename title */
+      }
+      files.push({ id: nodeId, title: titleText, rel, kind: 'step' });
+    }
+    // Optional demo pipeline template.
+    if ((input.template ?? 'blank') === 'pipeline' && files.length === 0) {
+      files.push({ id: 'plan', title: '规划', rel: '', kind: 'step', status: 'pending', body: '# 规划\n\n明确目标、输入与验收标准，输出执行计划。\n' });
+      files.push({ id: 'execute', title: '执行', rel: '', kind: 'step', status: 'pending', body: '# 执行\n\n按计划产出结果，并在产出图或正文中给出可验证的结果。\n' });
+      files.push({ id: 'accept', title: '验收', rel: '', kind: 'gate', gate_mode: 'human', status: 'pending', body: '# 验收\n\n人工确认产出满足验收标准后放行。\n' });
+    }
+    const nodeWrites: { rel: string; content: string }[] = [];
+    for (const item of files) {
+      const graphNode: GraphNode = { id: item.id, kind: item.kind ?? 'step' };
+      let sourceRel: string;
+      if (item.rel === '') {
+        sourceRel = posixNormalize(path.posix.join(boardPath, 'nodes', `${item.id}.md`));
+        graphNode.title = item.title;
+        graphNode.source = `nodes/${item.id}.md`;
+        const content = createNodeMarkdown({
+          id: item.id,
+          title: item.title,
+          status: item.status ?? 'pending',
+          summary: '',
+          body: item.body ?? `# ${item.title}\n`,
+        });
+        nodeWrites.push({ rel: sourceRel, content });
+      } else {
+        sourceRel = item.rel;
+        graphNode.source = posixNormalize(item.rel);
+        graphNode.source_base = 'workspace';
+      }
+      if (item.kind === 'gate') graphNode.gate_mode = item.gate_mode ?? 'human';
+      graph.nodes.push(graphNode);
+    }
+    if (input.template === 'pipeline' && files.length === 3 && files.every((file) => file.rel === '')) {
+      graph.edges.push({ id: 'e_plan_execute', from: 'plan', to: 'execute', edge_type: 'normal' });
+      graph.edges.push({ id: 'e_execute_accept', from: 'execute', to: 'accept', edge_type: 'normal' });
+    }
+
+    // ---- Optional structured initial graph (AI project workflow creation) ----
+    const customGroups = Array.isArray(input.groups) ? input.groups : [];
+    const customNodes = Array.isArray(input.nodes) ? input.nodes : [];
+    const customEdges = Array.isArray(input.edges) ? input.edges : [];
+    if (!Array.isArray(input.groups) && input.groups !== undefined) return { ok: false, error: errorObject('INVALID_REQUEST', 'groups 必须是数组') };
+    if (!Array.isArray(input.nodes) && input.nodes !== undefined) return { ok: false, error: errorObject('INVALID_REQUEST', 'nodes 必须是数组') };
+    if (!Array.isArray(input.edges) && input.edges !== undefined) return { ok: false, error: errorObject('INVALID_REQUEST', 'edges 必须是数组') };
+
+    const groupRecords: { id: string; label: string; collapsed: boolean; color: string | null; members: string[] }[] = [];
+    const groupIds = new Set<string>();
+    const groupByRef = new Map<string, string>();
+    for (const rawGroup of customGroups) {
+      if (!isRecord(rawGroup)) return { ok: false, error: errorObject('INVALID_REQUEST', '每个 group 必须是对象') };
+      const rawId = typeof rawGroup.id === 'string' ? rawGroup.id.trim() : '';
+      const label = (typeof rawGroup.label === 'string' ? rawGroup.label.trim() : '') || rawId || '分组';
+      let gid = rawId;
+      if (gid !== '') {
+        if (groupIds.has(gid)) return { ok: false, error: errorObject('GROUP_EXISTS', `分组 id 重复：${gid}`) };
+      } else {
+        let n = 1;
+        while (groupIds.has(`grp_${n}`)) n += 1;
+        gid = `grp_${n}`;
+      }
+      groupIds.add(gid);
+      groupByRef.set(gid, gid);
+      if (!groupByRef.has(label)) groupByRef.set(label, gid);
+      const members: string[] = [];
+      if (rawGroup.members !== undefined) {
+        if (!Array.isArray(rawGroup.members)) return { ok: false, error: errorObject('INVALID_REQUEST', `分组 ${gid} 的 members 必须是字符串数组`) };
+        for (const member of rawGroup.members) {
+          if (typeof member !== 'string' || member.trim() === '') return { ok: false, error: errorObject('INVALID_REQUEST', `分组 ${gid} 的成员 id 非法`) };
+          if (!members.includes(member.trim())) members.push(member.trim());
+        }
+      }
+      groupRecords.push({ id: gid, label, collapsed: rawGroup.collapsed === true, color: typeof rawGroup.color === 'string' ? rawGroup.color : null, members });
+    }
+
+    const usedNodeIds = new Set(graph.nodes.map((node) => node.id));
+    const nodeGroupMap = new Map<string, string | null>();
+    for (const rawNode of customNodes) {
+      if (!isRecord(rawNode)) return { ok: false, error: errorObject('INVALID_REQUEST', '每个 node 必须是对象') };
+      const rawTitle = typeof rawNode.title === 'string' ? rawNode.title.trim() : '';
+      let nodeId = '';
+      if (typeof rawNode.id === 'string' && rawNode.id.trim() !== '') {
+        const normalized = normalizeNodeId(rawNode.id);
+        if (!normalized) return { ok: false, error: errorObject('INVALID_REQUEST', `节点 id 非法：${String(rawNode.id)}`) };
+        if (usedNodeIds.has(normalized)) {
+          return { ok: false, error: errorObject('NODE_EXISTS', `节点已存在：${normalized}`) };
+        }
+        nodeId = normalized;
+      } else {
+        const base = slugify(rawTitle || 'step', 'step').replace(/[^a-zA-Z0-9\u4e00-\u9fff_.-]/g, '-') || 'step';
+        let candidate = base;
+        let suffix = 2;
+        while (usedNodeIds.has(candidate)) {
+          candidate = `${base}-${suffix}`;
+          suffix += 1;
+        }
+        nodeId = candidate;
+      }
+      const kindRaw = rawNode.kind ?? 'step';
+      if (!isNodeKind(kindRaw)) return { ok: false, error: errorObject('INVALID_REQUEST', `未知节点类型：${String(kindRaw)}`) };
+      const statusRaw = rawNode.status ?? 'pending';
+      if (!isNodeStatus(statusRaw)) return { ok: false, error: errorObject('INVALID_REQUEST', `未知状态：${String(statusRaw)}`) };
+      let tags: string[] | undefined;
+      if (rawNode.tags !== undefined) {
+        if (!Array.isArray(rawNode.tags) || rawNode.tags.some((tag) => typeof tag !== 'string')) {
+          return { ok: false, error: errorObject('INVALID_REQUEST', `节点 ${nodeId} 的 tags 必须是字符串数组`) };
+        }
+        tags = rawNode.tags;
+      }
+      let groupId: string | null = null;
+      const groupRef = rawNode.group_id ?? (rawNode as any).group;
+      if (typeof groupRef === 'string' && groupRef.trim() !== '') {
+        const resolved = groupByRef.get(groupRef.trim());
+        if (!resolved) return { ok: false, error: errorObject('GROUP_NOT_FOUND', `分组不存在：${groupRef.trim()}`) };
+        groupId = resolved;
+      }
+      const titleText = rawTitle || nodeId;
+      const graphNode: GraphNode = { id: nodeId, kind: kindRaw, title: titleText, source: `nodes/${nodeId}.md` };
+      if (kindRaw === 'gate') graphNode.gate_mode = typeof rawNode.gate_mode === 'string' && rawNode.gate_mode ? rawNode.gate_mode : 'human';
+      else if (typeof rawNode.gate_mode === 'string' && rawNode.gate_mode) graphNode.gate_mode = rawNode.gate_mode;
+      if (typeof rawNode.target_board === 'string' && rawNode.target_board.trim()) graphNode.target_board = rawNode.target_board.trim();
+      graph.nodes.push(graphNode);
+      usedNodeIds.add(nodeId);
+      nodeGroupMap.set(nodeId, groupId);
+      nodeWrites.push({
+        rel: posixNormalize(path.posix.join(boardPath, 'nodes', `${nodeId}.md`)),
+        content: createNodeMarkdown({
+          id: nodeId,
+          title: titleText,
+          status: statusRaw,
+          summary: typeof rawNode.summary === 'string' ? rawNode.summary : undefined,
+          tags,
+          owner_session:
+            typeof rawNode.owner_session === 'string'
+              ? rawNode.owner_session
+              : rawNode.owner_session === null
+                ? null
+                : undefined,
+          owner_role:
+            typeof rawNode.owner_role === 'string'
+              ? rawNode.owner_role
+              : rawNode.owner_role === null
+                ? null
+                : undefined,
+          body: typeof rawNode.body === 'string' ? rawNode.body : `# ${titleText}\n`,
+        }),
+      });
+    }
+    // Explicit group.members claims nodes that did not set their own group_id.
+    for (const group of groupRecords) {
+      for (const member of group.members) {
+        if (!usedNodeIds.has(member)) {
+          return { ok: false, error: errorObject('NODE_NOT_FOUND', `分组 ${group.id} 的成员节点不存在：${member}`) };
+        }
+        if (!nodeGroupMap.has(member) || nodeGroupMap.get(member) === null) nodeGroupMap.set(member, group.id);
+      }
+    }
+    const edgeIds = new Set(graph.edges.map((edge) => edge.id));
+    for (const rawEdge of customEdges) {
+      if (!isRecord(rawEdge)) return { ok: false, error: errorObject('INVALID_REQUEST', '每个 edge 必须是对象') };
+      const from = typeof rawEdge.from === 'string' ? rawEdge.from.trim() : '';
+      const to = typeof rawEdge.to === 'string' ? rawEdge.to.trim() : '';
+      if (!from || !to) return { ok: false, error: errorObject('INVALID_REQUEST', 'edge 缺少 from / to') };
+      if (!usedNodeIds.has(from) || !usedNodeIds.has(to)) {
+        return { ok: false, error: errorObject('NODE_NOT_FOUND', `连线端点不存在：${from} → ${to}`) };
+      }
+      if (from === to) return { ok: false, error: errorObject('INVALID_REQUEST', '不允许自环边') };
+      const edgeType = rawEdge.edge_type ?? 'normal';
+      if (!isEdgeType(edgeType)) return { ok: false, error: errorObject('INVALID_REQUEST', `未知边类型：${String(edgeType)}`) };
+      let eid = typeof rawEdge.id === 'string' ? rawEdge.id.trim() : '';
+      if (eid !== '') {
+        if (edgeIds.has(eid)) return { ok: false, error: errorObject('EDGE_EXISTS', `连线 id 重复：${eid}`) };
+      } else {
+        const base = `e_${from}_${to}`;
+        let candidate = base;
+        let suffix = 2;
+        while (edgeIds.has(candidate)) {
+          candidate = `${base}_${suffix}`;
+          suffix += 1;
+        }
+        eid = candidate;
+      }
+      edgeIds.add(eid);
+      const edge: GraphEdge = { id: eid, from, to, edge_type: edgeType };
+      if (typeof rawEdge.label === 'string' && rawEdge.label.trim()) edge.label = rawEdge.label.trim();
+      if (typeof rawEdge.condition === 'string' && rawEdge.condition.trim()) edge.condition = rawEdge.condition.trim();
+      graph.edges.push(edge);
+    }
+
+    const useAutoLayout = input.auto_layout !== false;
+    let layout: LayoutData;
+    if (useAutoLayout) {
+      const seed: LayoutData = {
+        ...emptyLayout(0),
+        groups: groupRecords.map((group) => ({
+          id: group.id,
+          label: group.label,
+          x: 80,
+          y: 80,
+          width: DEFAULT_GROUP_WIDTH,
+          height: DEFAULT_GROUP_HEIGHT,
+          collapsed: group.collapsed,
+          color: group.color,
+          frozen: false,
+          frozen_by: null,
+        })),
+      };
+      for (const node of graph.nodes) {
+        seed.nodes[node.id] = {
+          x: 80,
+          y: 80,
+          width: DEFAULT_NODE_WIDTH,
+          height: DEFAULT_NODE_HEIGHT,
+          group_id: nodeGroupMap.get(node.id) ?? null,
+          color: null,
+          frozen: false,
+          frozen_by: null,
+        };
+      }
+      layout = await computeBoardLayout(graph, seed, { direction: 'RIGHT' });
+    } else {
+      layout = { ...emptyLayout(0), ...fallbackGridLayout(graph) };
+      for (const group of groupRecords) {
+        layout.groups.push({
+          id: group.id,
+          label: group.label,
+          x: 40,
+          y: 40,
+          width: DEFAULT_GROUP_WIDTH,
+          height: DEFAULT_GROUP_HEIGHT,
+          collapsed: group.collapsed,
+          color: group.color,
+          frozen: false,
+          frozen_by: null,
+        });
+      }
+      for (const node of graph.nodes) {
+        const existing = layout.nodes[node.id] ?? {
+          x: 80,
+          y: 80,
+          width: DEFAULT_NODE_WIDTH,
+          height: DEFAULT_NODE_HEIGHT,
+        };
+        layout.nodes[node.id] = { ...existing, group_id: nodeGroupMap.get(node.id) ?? null, color: null, frozen: false, frozen_by: null };
+      }
+      // Preserve the historic readable starter grid for tiny ungrouped boards.
+      if (graph.nodes.length > 0 && graph.nodes.length <= 8 && graph.edges.length === 0 && groupRecords.length === 0) {
         graph.nodes.forEach((node, i) => {
           layout.nodes[node.id] = {
             ...layout.nodes[node.id],
@@ -3643,37 +4191,42 @@ export class WorkspaceStore {
           };
         });
       }
-      const boardMd = renderNewBoardMd(
-        id,
-        title,
-        graph,
-        `> 本画板由 DSH 协作画布管理。拓扑与状态由 \`BOARD.md\` 与节点 Markdown 共同表达，几何布局保存在 \`layout.json\`。`,
-      );
-      const acl = defaultBoardAcl();
-      await this.writeAtomic(`${boardPath}/BOARD.md`, boardMd, { echo: true });
-      await this.writeAtomic(`${boardPath}/layout.json`, renderLayoutJson(layout), { echo: true });
-      await this.writeAtomic(`${boardPath}/acl.yaml`, renderAclYaml(acl), { echo: true });
-      await this.writeAtomic(`${boardPath}/ops.jsonl`, '', { echo: true });
-      for (const write of nodeWrites) {
-        await this.writeAtomic(write.rel, write.content, { echo: true });
-      }
-      const meta: BoardMeta = {
-        id,
-        title,
-        path: boardPath,
-        pinned: false,
-        archived: false,
-      };
-      index.boards.push(meta);
-      if (!index.default_board) index.default_board = id;
-      await this.saveIndex(index);
-      const state = await this.ensureBoardState(meta);
-      const auto = await this.runAutomation(state);
-      void auto;
-      await this.writeJsonCanvasForState(state);
-      this.emit(id, 'board-create');
-      return { ok: true, board: meta };
-    });
+    }
+    layout.rev = 0;
+    // No saved viewport: the client fits the whole board into the panel.
+    delete layout.viewport;
+
+    const boardMd = renderNewBoardMd(
+      id,
+      title,
+      graph,
+      `> 本画板由 DSH 协作画布管理。拓扑与状态由 \`BOARD.md\` 与节点 Markdown 共同表达，几何布局保存在 \`layout.json\`。`,
+    );
+    const acl = defaultBoardAcl();
+    await this.writeAtomic(`${boardPath}/BOARD.md`, boardMd, { echo: true });
+    await this.writeAtomic(`${boardPath}/layout.json`, renderLayoutJson(layout), { echo: true });
+    await this.writeAtomic(`${boardPath}/acl.yaml`, renderAclYaml(acl), { echo: true });
+    await this.writeAtomic(`${boardPath}/ops.jsonl`, '', { echo: true });
+    for (const write of nodeWrites) {
+      await this.writeAtomic(write.rel, write.content, { echo: true });
+    }
+    const meta: BoardMeta = {
+      id,
+      title,
+      path: boardPath,
+      pinned: false,
+      archived: false,
+    };
+    index.boards.push(meta);
+    if (!index.default_board) index.default_board = id;
+    await this.saveIndex(index);
+    const state = await this.ensureBoardState(meta);
+    const auto = await this.runAutomation(state);
+    void auto;
+    await this.writeJsonCanvasForState(state);
+    this.emit(id, 'board-create');
+    void actor;
+    return { ok: true, board: meta, ...(useAutoLayout ? { auto_layout: true } : {}) };
   }
 
   async updateBoardMeta(boardId: string, patch: { title?: string; pinned?: boolean; archived?: boolean }, actor: PatchActor): Promise<{ ok: boolean; error?: CanvasError }> {

@@ -2,6 +2,7 @@ export * from './protocol';
 export * from './md-codec';
 export * from './schema';
 export * from './layout';
+export * from './arrange';
 export * from './permissions';
 export * from './tickets';
 export * from './layout-check';
