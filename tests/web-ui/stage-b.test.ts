@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { createFlowDecorator } from '../../packages/web-ui/src/flow-decorate'
 import type {
   BoardSnapshot,
   GraphEdge,
@@ -150,11 +151,12 @@ describe('Stage B: flow liveness, filter dimming and pulse', () => {
   })
 
   it('adds pulse classes for cards and sticky notes only to requested ids', () => {
-    const built = buildFlowElements(snapshot(), {
-      showThumbs: true,
-      lens: 'status',
-      actions,
+    const base = buildFlowElements(snapshot(), { showThumbs: true, lens: 'status', actions })
+    const built = createFlowDecorator().decorate(base.nodes, base.edges, {
+      selectedNodeIds: new Set(),
+      selectedEdgeIds: new Set(),
       pulseNodeIds: new Set(['a', 'n1']),
+      dependency: null,
     })
     expect(built.nodes.find((n) => n.id === `${NODE_PREFIX}a`)!.className).toContain('cc-node-pulse')
     expect(built.nodes.find((n) => n.id === `${NODE_PREFIX}b`)!.className).not.toContain('cc-node-pulse')

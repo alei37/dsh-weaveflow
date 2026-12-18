@@ -174,16 +174,10 @@ export interface BuildFlowOptions {
   showThumbs: boolean
   lens: Lens
   actions: FlowActions
-  selectedNodeIds?: Set<string>
-  selectedEdgeIds?: Set<string>
   /** Sessions currently running (for active-node breathing visuals). */
   runningSessionIds?: ReadonlySet<string>
-  /** Node ids to flash briefly (SSE updates / quick locate). */
-  pulseNodeIds?: ReadonlySet<string>
   /** Active status/alert filter result; non-matching cards/edges get dimmed. */
   filter?: { active: boolean; nodeIds: ReadonlySet<string>; edgeIds: ReadonlySet<string> } | null
-  /** Upstream/downstream closure of the single selected node (focus mode). */
-  dependency?: DependencyChain | null
   /** Nodes with unread external/AI changes since the last look (Stage B1). */
   unreadNodeIds?: ReadonlySet<string>
   /** Tooltip text per unread node id (see `formatRecentChange`). */
@@ -257,8 +251,6 @@ export function defaultCardHeight(kind: NodeKind, node: NodeSummary | undefined,
 /** Convert a snapshot into React Flow nodes + edges. */
 export function buildFlowElements(snapshot: BoardSnapshot, options: BuildFlowOptions): FlowElements {
   const { showThumbs, lens, actions } = options
-  const selectedNodeIds = options.selectedNodeIds ?? new Set<string>()
-  const selectedEdgeIds = options.selectedEdgeIds ?? new Set<string>()
   const graphNodes = graphNodesOf(snapshot)
   const graphEdges = graphEdgesOf(snapshot)
   const summaryMap = new Map<string, NodeSummary>()
@@ -294,10 +286,8 @@ export function buildFlowElements(snapshot: BoardSnapshot, options: BuildFlowOpt
   for (const alert of snapshot.alerts ?? []) {
     if (alert && alert.node_id) alertCountByNode.set(alert.node_id, (alertCountByNode.get(alert.node_id) ?? 0) + 1)
   }
-  const pulseIds = options.pulseNodeIds
   const runningSessionIds = options.runningSessionIds
   const filter = options.filter ?? null
-  const dependency = options.dependency ?? null
   const unreadNodeIds = options.unreadNodeIds
   const unreadLabels = options.unreadLabels
 
@@ -335,7 +325,6 @@ export function buildFlowElements(snapshot: BoardSnapshot, options: BuildFlowOpt
       selectable: true,
       connectable: false,
       deletable: false,
-      selected: selectedNodeIds.has(groupRfId(group.id)),
       zIndex: -1,
       className: `cc-rf-group-node cc-lane-${(laneIndexById.get(group.id) ?? 0) % 10}`,
     })
@@ -379,18 +368,9 @@ export function buildFlowElements(snapshot: BoardSnapshot, options: BuildFlowOpt
     }
     const rfId = cardRfId(g.id)
     const cardClasses = ['cc-rf-card-node', `cc-node-kind-${s.kind || 'step'}`]
-    if (pulseIds?.has(g.id)) cardClasses.push('cc-node-pulse')
     if (unread) cardClasses.push('cc-node-unread')
     if (filter?.active && !filter.nodeIds.has(g.id)) cardClasses.push('cc-node-dimmed')
     if (running) cardClasses.push('cc-node-running')
-    if (dependency) {
-      if (g.id === dependency.focusId) cardClasses.push('cc-node-focus', 'cc-node-dep-related')
-      else if (dependency.nodeIds.has(g.id)) {
-        cardClasses.push('cc-node-dep-related')
-        if (dependency.upstream.has(g.id)) cardClasses.push('cc-node-up')
-        if (dependency.downstream.has(g.id)) cardClasses.push('cc-node-down')
-      } else cardClasses.push('cc-node-dep-dim')
-    }
     const base: Node = {
       id: rfId,
       type: 'card',
@@ -403,7 +383,6 @@ export function buildFlowElements(snapshot: BoardSnapshot, options: BuildFlowOpt
       selectable: true,
       connectable: true,
       deletable: false,
-      selected: selectedNodeIds.has(rfId),
       hidden: collapsed,
       zIndex: group ? 1 : 0,
       className: cardClasses.join(' '),
@@ -429,7 +408,6 @@ export function buildFlowElements(snapshot: BoardSnapshot, options: BuildFlowOpt
     }
     const rfId = stickyRfId(note.id)
     const stickyClasses = ['cc-rf-sticky-node']
-    if (pulseIds?.has(note.id)) stickyClasses.push('cc-node-pulse')
     if (filter?.active) stickyClasses.push('cc-node-dimmed')
     nodes.push({
       id: rfId,
@@ -443,7 +421,6 @@ export function buildFlowElements(snapshot: BoardSnapshot, options: BuildFlowOpt
       selectable: true,
       connectable: false,
       deletable: false,
-      selected: selectedNodeIds.has(rfId),
       zIndex: 2,
       className: stickyClasses.join(' '),
     })
@@ -487,11 +464,6 @@ export function buildFlowElements(snapshot: BoardSnapshot, options: BuildFlowOpt
     }
     const edgeRunning = Boolean(toSummary && isNodeActiveRunning(toSummary, runningSessionIds))
     const edgeDone = fromSummary?.status === 'done' && toSummary?.status === 'done'
-    const depState: 'hot' | 'dim' | null = dependency
-      ? dependency.edgeIds.has(e.id)
-        ? 'hot'
-        : 'dim'
-      : null
     const data: EdgeNodeData = {
       kind: 'edge',
       edgeId: e.id,
@@ -507,14 +479,11 @@ export function buildFlowElements(snapshot: BoardSnapshot, options: BuildFlowOpt
       ...(loopLaneY !== null ? { loopLaneY } : {}),
       ...(edgeRunning ? { running: true } : {}),
       ...(edgeDone ? { done: true } : {}),
-      ...(depState ? { depState } : {}),
     }
     const edgeClasses: string[] = []
     if (broken) edgeClasses.push('cc-edge-broken')
     if (edgeRunning) edgeClasses.push('cc-edge-running')
     if (edgeDone) edgeClasses.push('cc-edge-done')
-    if (depState === 'hot') edgeClasses.push('cc-edge-dep-hot')
-    if (depState === 'dim') edgeClasses.push('cc-edge-dep-dim')
     if (filter?.active && !filter.edgeIds.has(e.id)) edgeClasses.push('cc-edge-dimmed')
     edges.push({
       id: rfId,
@@ -527,13 +496,29 @@ export function buildFlowElements(snapshot: BoardSnapshot, options: BuildFlowOpt
       selectable: true,
       focusable: true,
       deletable: false,
-      selected: selectedEdgeIds.has(rfId),
       zIndex: 0,
       className: edgeClasses.length > 0 ? edgeClasses.join(' ') : undefined,
     })
   }
 
   return { nodes, edges, dangling, nodeIds, edgeIds }
+}
+
+/**
+ * Reconnect an existing edge to new endpoints. Only `from` / `to` change, so
+ * the server keeps the original label, edge_type and condition.
+ */
+export function reconnectPatch(
+  oldEdge: { id: string; source: string; target: string },
+  connection: { source?: string | null; target?: string | null },
+): { op: 'update_edge'; edge_id: string; patch: { from: string; to: string } } | null {
+  const unwrapped = unwrapId(oldEdge.id)
+  const from = connection.source ? unwrapId(connection.source) : null
+  const to = connection.target ? unwrapId(connection.target) : null
+  if (!unwrapped || unwrapped.type !== 'edge') return null
+  if (!from || from.type !== 'node' || !to || to.type !== 'node') return null
+  if (connection.source === oldEdge.source && connection.target === oldEdge.target) return null
+  return { op: 'update_edge', edge_id: unwrapped.id, patch: { from: from.id, to: to.id } }
 }
 
 /* ---------------------------------------------------------------------- */

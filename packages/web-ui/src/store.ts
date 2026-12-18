@@ -30,6 +30,7 @@ import {
 } from '@dsh-weaveflow/core/protocol'
 import * as api from './api'
 import { ApiError, toCanvasError } from './api'
+import { applyOptimistic } from './optimistic'
 import { pushToast } from './toast'
 
 export type Lens = 'status' | 'owner' | 'review'
@@ -131,6 +132,8 @@ export interface PatchOptions {
   baseRev?: number
   silent?: boolean
   successToast?: string
+  /** Disable the local-first snapshot for this patch (defaults to enabled). */
+  optimistic?: boolean
 }
 
 const ERROR_TOASTS: Record<string, string> = {
@@ -588,6 +591,16 @@ export class CanvasStore {
       // an arrow key, fast inspector edits, duplicate-then-nudge) use the rev
       // produced by the previous queued patch instead of a stale captured rev.
       const baseRev = explicitBaseRev ?? this.revs.get(boardId) ?? snapshot?.rev
+      // Local-first: apply whitelisted single-step ops to the snapshot right
+      // away; the authoritative refresh reconciles a few dozen ms later.
+      const before = this.state.snapshot
+      const optimistic = options.optimistic === false ? null : applyOptimistic(before, ops)
+      if (optimistic && this.state.activeBoardId === boardId) this.set({ snapshot: optimistic })
+      const rollback = () => {
+        if (optimistic && this.state.activeBoardId === boardId && this.state.snapshot === optimistic) {
+          this.set({ snapshot: before })
+        }
+      }
       try {
         const res = await api.postPatch({ workspace, board_id: boardId, base_rev: baseRev, ops, sessionId })
         const result = res.result
@@ -601,10 +614,12 @@ export class CanvasStore {
           return result
         }
         const err = result?.error ?? { code: 'PATCH_FAILED', message: '修改未能应用' }
+        rollback()
         this.reportPatchError(err, boardId)
         return result ?? { ok: false, applied: false, board_id: boardId, error: err }
       } catch (error) {
         const err = toCanvasError(error)
+        rollback()
         this.reportPatchError(err, boardId)
         return { ok: false, applied: false, board_id: boardId, error: err }
       }

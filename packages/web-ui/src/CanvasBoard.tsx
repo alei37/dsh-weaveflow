@@ -7,7 +7,7 @@
  *  - phase navigator, zoom HUD, help/hints, minimap toggle, far-zoom LOD;
  *  - readable initial framing for large boards, magnetic snap, ELK arrange, ghost previews.
  */
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import {
   Background,
   BackgroundVariant,
@@ -16,7 +16,6 @@ import {
   ReactFlow,
   ReactFlowProvider,
   SelectionMode,
-  ViewportPortal,
   useReactFlow,
   useViewport,
   type Connection,
@@ -56,9 +55,15 @@ import {
   STICKY_DEFAULT_WIDTH,
   STICKY_PREFIX,
   stickyRfId,
+  reconnectPatch,
   unwrapId,
   type CardNodeData,
 } from './flow'
+import { createFlowDecorator } from './flow-decorate'
+import { CanvasGuides, GuidesStore } from './CanvasGuides'
+import { useCanvasDrag } from './useCanvasDrag'
+import { useCanvasKeyboard, useNudgeQueue } from './useCanvasKeyboard'
+import { getPanMode, subscribePanMode, togglePanMode, type PanMode } from './canvas-prefs'
 import { EDGE_TYPES_MAP, requestEdgeEdit } from './edges'
 import { NODE_TYPES } from './nodes'
 import { dependencyChain } from './collab'
@@ -73,7 +78,6 @@ import {
   padRect,
   pointInRect,
   viewportFramesBox,
-  type AlignmentGuides,
   type Rect,
 } from './layout'
 import { findGroupAtPoint, fitGroupRect, resolveCardGroupDrop } from './grouping'
@@ -148,7 +152,6 @@ export type CanvasFocusHandler = (target: CanvasFocusTarget) => void
 type ToolMode = 'select' | 'pan'
 
 
-const EMPTY_GUIDES: AlignmentGuides = { vertical: [], horizontal: [] }
 const FIT_VIEW_OPTIONS = { padding: 0.16, maxZoom: 1.0, minZoom: 0.26 }
 /** Below this fit-all zoom a board opens focused on its first phase at a readable zoom. */
 const MIN_READABLE_FIT = 0.68
@@ -276,6 +279,8 @@ function FloatingDock({
   onCreateSticky,
   showMinimap,
   onToggleMinimap,
+  panMode,
+  onTogglePanMode,
   helpOpen,
   onToggleHelp,
 }: {
@@ -289,6 +294,8 @@ function FloatingDock({
   onCreateSticky: () => void
   showMinimap: boolean
   onToggleMinimap: () => void
+  panMode: PanMode
+  onTogglePanMode: () => void
   helpOpen: boolean
   onToggleHelp: () => void
 }) {
@@ -397,6 +404,21 @@ function FloatingDock({
       </button>
       <button
         type="button"
+        className="cc-dock-btn"
+        title={
+          panMode === 'trackpad'
+            ? '触控板模式：双指滚动平移，捏合 / Ctrl+滚轮缩放（点击切回鼠标滚轮缩放）'
+            : '鼠标模式：滚轮缩放，拖拽平移（点击切换到触控板双指平移）'
+        }
+        aria-label={panMode === 'trackpad' ? '当前为触控板平移模式，点击切换' : '当前为鼠标滚轮缩放模式，点击切换'}
+        aria-pressed={panMode === 'trackpad'}
+        data-pan-mode={panMode}
+        onClick={onTogglePanMode}
+      >
+        <span className="cc-dock-label">{panMode === 'trackpad' ? '触控板' : '滚轮'}</span>
+      </button>
+      <button
+        type="button"
         className={cn('cc-dock-btn cc-dock-icon', helpOpen && 'cc-dock-btn-on')}
         title="画布快捷键与帮助（?）"
         aria-label="画布操作帮助"
@@ -427,6 +449,7 @@ function FlowInner({
   unreadLabels,
 }: FlowInnerProps) {
   const rf = useReactFlow()
+  const panMode = useSyncExternalStore(subscribePanMode, getPanMode, getPanMode)
   const theme = useThemeMode()
   const palette = CANVAS_THEME[theme]
 
@@ -458,7 +481,7 @@ function FlowInner({
 
   const [selection, setSelection] = useState<{ nodes: string[]; edges: string[] }>({ nodes: [], edges: [] })
   const selectionRef = useRef<{ nodes: Set<string>; edges: Set<string> }>({ nodes: new Set(), edges: new Set() })
-  const [guides, setGuides] = useState<AlignmentGuides>(EMPTY_GUIDES)
+  const guidesRef = useRef(new GuidesStore())
   const [menu, setMenu] = useState<CanvasMenu | null>(null)
   const [connectFrom, setConnectFrom] = useState<string | null>(null)
   const connectRef = useRef<string | null>(null)
@@ -685,14 +708,10 @@ function FlowInner({
         showThumbs: state.showThumbs,
         lens: state.lens,
         actions,
-        selectedNodeIds: selectionRef.current.nodes,
-        selectedEdgeIds: selectionRef.current.edges,
         runningSessionIds,
-        pulseNodeIds: pulseIds,
         filter: filterMatch
           ? { active: filterMatch.active, nodeIds: filterMatch.nodeIds, edgeIds: filterMatch.edgeIds }
           : null,
-        dependency,
         unreadNodeIds,
         unreadLabels,
       }),
@@ -702,9 +721,7 @@ function FlowInner({
       state.lens,
       actions,
       runningSessionIds,
-      pulseIds,
       filterMatch,
-      dependency,
       unreadNodeIds,
       unreadLabels,
     ],
@@ -723,12 +740,26 @@ function FlowInner({
       hasVisual: fromPreview.hasVisual || fromProposal.hasVisual,
     }
   }, [syncSnap, ghostPreview, proposalGhostSource])
+  // Hot-path decoration: selection / dependency focus / pulse only clone the
+  // affected elements; unrelated cards keep object identity and skip memo
+  // invalidation. See `flow-decorate.ts`.
+  const flowDecoratorRef = useRef(createFlowDecorator())
+  const decoratedFlow = useMemo(
+    () =>
+      flowDecoratorRef.current.decorate(built.nodes, built.edges, {
+        selectedNodeIds: new Set(selection.nodes),
+        selectedEdgeIds: new Set(selection.edges),
+        pulseNodeIds: pulseIds,
+        dependency,
+      }),
+    [built, selection, pulseIds, dependency],
+  )
   const decorated = useMemo(
     () =>
       proposalPreview
-        ? decorateProposalElements(built.nodes, built.edges, proposalPreview)
-        : { nodes: built.nodes, edges: built.edges },
-    [built, proposalPreview],
+        ? decorateProposalElements(decoratedFlow.nodes, decoratedFlow.edges, proposalPreview)
+        : decoratedFlow,
+    [decoratedFlow, proposalPreview],
   )
   const builtNodes = useMemo(
     () => (ghost.nodes.length > 0 ? [...decorated.nodes, ...ghost.nodes] : decorated.nodes),
@@ -974,6 +1005,17 @@ function FlowInner({
     [store, panel],
   )
 
+  /** Re-attach an existing edge to new endpoints, keeping label / type / condition. */
+  const handleReconnect = useCallback(
+    (oldEdge: Edge, connection: Connection) => {
+      const op = reconnectPatch(oldEdge, connection)
+      if (!op) return
+      interactingRef.current = false
+      void store.patch([op], { successToast: '已重接连线（可撤销）' })
+    },
+    [store],
+  )
+
   const handleConnect = useCallback(
     (connection: Connection) => {
       const source = connection.source ? unwrapId(connection.source) : null
@@ -1094,140 +1136,13 @@ function FlowInner({
     panel.closeDrawer()
   }, [panel, clearSelection])
 
-  const handleDragStart = useCallback(() => {
-    interactingRef.current = true
-    setGuides(EMPTY_GUIDES)
-    setDropTargetId(null)
-    dragExpansionsRef.current.clear()
-    if (connectRef.current) setConnectFrom(null)
-  }, [])
+  const snapshotRefLatest = useRef(snapshot)
+  snapshotRefLatest.current = snapshot
 
-  const handleDrag = useCallback(
-    (_event: React.MouseEvent | MouseEvent | TouchEvent, node: Node, dragged: Node[]) => {
-      const list = dragged && dragged.length > 0 ? dragged : [node]
-      const draggedIds = new Set(list.map((n) => n.id).filter((id) => !id.startsWith('ghost:')))
-      if (draggedIds.size === 0) return
+  /** Persist a finished drag: layout ops for the final positions. */
+  const commitDrop = useCallback(
+    (list: Node[]) => {
       const current = nodesRef.current
-      const posMap = new Map<string, { x: number; y: number }>()
-      for (const n of list) posMap.set(n.id, n.position)
-      const absRectOf = (n: Node, useSnap: { dx: number; dy: number } = { dx: 0, dy: 0 }): Rect => {
-        const w = Number(n.width ?? (typeof n.style?.width === 'number' ? n.style.width : CARD_DEFAULT_WIDTH))
-        const h = Number(n.height ?? (typeof n.style?.height === 'number' ? n.style.height : CARD_DEFAULT_HEIGHT))
-        const parent = n.parentId ? current.find((x) => x.id === n.parentId) : undefined
-        const pos = posMap.get(n.id) ?? n.position
-        const parentPos = parent ? posMap.get(parent.id) ?? parent.position : { x: 0, y: 0 }
-        return {
-          x: parentPos.x + pos.x + useSnap.dx,
-          y: parentPos.y + pos.y + useSnap.dy,
-          width: w,
-          height: h,
-        }
-      }
-      const draggedRects = current.filter((n) => draggedIds.has(n.id)).map((n) => absRectOf(n))
-      const box = boundingBox(draggedRects)
-      if (!box) return
-      const others = current
-        .filter((n) => !draggedIds.has(n.id) && !n.hidden && !n.id.startsWith('ghost:'))
-        .map((n) => absRectOf(n))
-      const zoom = rf.getZoom() || 1
-      const snap = computeSnap(box, others, 6 / zoom)
-
-      /* ---- group target highlight + live auto-expansion (right/bottom) ---- */
-      const groups = snapRef.current.layout.groups
-      let targetId: string | null = null
-      const requested = new Map<string, { x: number; y: number; width: number; height: number }>()
-      const nextGroupRects = new Map<string, { x: number; y: number; width: number; height: number }>()
-      for (const dn of list) {
-        const unwrapped = unwrapId(dn.id)
-        if (!unwrapped || unwrapped.type !== 'node') continue
-        const rfNode = current.find((n) => n.id === dn.id)
-        if (!rfNode) continue
-        const abs = absRectOf(rfNode, snap)
-        const center = { x: abs.x + abs.width / 2, y: abs.y + abs.height / 2 }
-        const gid = findGroupAtPoint(center, groups)
-        if (!gid) continue
-        targetId = gid
-        const group = groups.find((g) => g.id === gid)
-        if (!group || group.collapsed) continue
-        const live = dragExpansionsRef.current.get(gid)
-        const base = {
-          x: group.x,
-          y: group.y,
-          width: Math.max(group.width || GROUP_DEFAULT_WIDTH, live?.width ?? 0),
-          height: Math.max(group.height || GROUP_DEFAULT_HEIGHT, live?.height ?? 0),
-        }
-        const memberRects: Rect[] = []
-        for (const n of current) {
-          if (n.id.startsWith('ghost:')) continue
-          const u = unwrapId(n.id)
-          if (!u || u.type !== 'node') continue
-          const gidOfNode = snapRef.current.layout.nodes[u.id]?.group_id ?? snapRef.current.nodes.find((s2) => s2.id === u.id)?.group_id ?? null
-          if (gidOfNode !== gid) continue
-          if (n.id === dn.id) continue
-          const pg = n.parentId ? current.find((x) => x.id === n.parentId) : undefined
-          const np = pg ? { x: pg.position.x + n.position.x, y: pg.position.y + n.position.y } : n.position
-          const nw = Number(n.width ?? (typeof n.style?.width === 'number' ? n.style.width : CARD_DEFAULT_WIDTH))
-          const nh = Number(n.height ?? (typeof n.style?.height === 'number' ? n.style.height : CARD_DEFAULT_HEIGHT))
-          memberRects.push({ x: np.x, y: np.y, width: nw, height: nh })
-        }
-        memberRects.push({ x: abs.x, y: abs.y, width: abs.width, height: abs.height })
-        const fit = fitGroupRect(base, memberRects, { growOnly: true })
-        const nextW = Math.max(base.width, fit.x + fit.width - group.x)
-        const nextH = Math.max(base.height, fit.y + fit.height - group.y)
-        const prev = requested.get(gid)
-        const rect = {
-          x: group.x,
-          y: group.y,
-          width: Math.max(nextW, prev?.width ?? 0),
-          height: Math.max(nextH, prev?.height ?? 0),
-        }
-        requested.set(gid, rect)
-        nextGroupRects.set(gid, rect)
-      }
-      for (const [gid, rect] of nextGroupRects) dragExpansionsRef.current.set(gid, rect)
-      setDropTargetId((prev) => (prev === targetId ? prev : targetId))
-
-      const dxSnap = snap.dx
-      const dySnap = snap.dy
-      if (dxSnap !== 0 || dySnap !== 0 || requested.size > 0) {
-        setNodes((prev) =>
-          prev.map((n) => {
-            let next = n
-            if (draggedIds.has(n.id) && (dxSnap !== 0 || dySnap !== 0)) {
-              next = { ...next, position: { x: next.position.x + dxSnap, y: next.position.y + dySnap } }
-            }
-            const u = unwrapId(n.id)
-            if (u && u.type === 'group') {
-              const rect = nextGroupRects.get(u.id)
-              if (rect) {
-                const curW = Number(next.width ?? next.style?.width ?? 0)
-                const curH = Number(next.height ?? next.style?.height ?? 0)
-                if (Math.abs(curW - rect.width) >= 0.5 || Math.abs(curH - rect.height) >= 0.5) {
-                  next = { ...next, width: rect.width, height: rect.height, style: { ...next.style, width: rect.width, height: rect.height } }
-                }
-              }
-            }
-            return next
-          }),
-        )
-      }
-      setGuides((prev) =>
-        prev.vertical.join(',') === snap.guides.vertical.join(',') &&
-        prev.horizontal.join(',') === snap.guides.horizontal.join(',')
-          ? prev
-          : snap.guides,
-      )
-    },
-    [rf],
-  )
-
-  const handleDragStop = useCallback(
-    (_event: React.MouseEvent | MouseEvent | TouchEvent, node: Node, dragged: Node[]) => {
-      interactingRef.current = false
-      setGuides(EMPTY_GUIDES)
-      setDropTargetId(null)
-      const current = nodesRef.current
-      const list = (dragged && dragged.length > 0 ? dragged : [node]).filter((n) => !n.id.startsWith('ghost:'))
       const snap = snapRef.current
       if (list.length > 0) {
         const finalPos = new Map<string, { x: number; y: number }>()
@@ -1368,7 +1283,6 @@ function FlowInner({
 
         if (ops.length > 0) void store.patch(ops)
       }
-      dragExpansionsRef.current.clear()
       // Apply any snapshot that arrived during the drag.
       pendingSnapRef.current = snapshotRefLatest.current
       flushPendingSnapshot()
@@ -1376,9 +1290,17 @@ function FlowInner({
     [store, flushPendingSnapshot],
   )
 
-  // Keep the latest snapshot in a ref for drag stop (the prop in the callback closure can be stale).
-  const snapshotRefLatest = useRef(snapshot)
-  snapshotRefLatest.current = snapshot
+  const drag = useCanvasDrag({
+    rf,
+    nodesRef,
+    snapRef,
+    guides: guidesRef.current,
+    setNodes,
+    setDropTargetId,
+    interactingRef,
+    expansionsRef: dragExpansionsRef,
+    onDrop: commitDrop,
+  })
 
   /* --------------------------- context menus ---------------------------- */
 
@@ -1629,51 +1551,14 @@ function FlowInner({
     })()
   }, [store, panel, state.showThumbs])
 
-  const nudgeSelection = useCallback(
-    (dx: number, dy: number) => {
-      const sel = selectionRef.current
-      const snapNow = snapRef.current
-      if (sel.nodes.size === 0) return
-      const ops: CanvasOp[] = []
-      const groupDeltas = new Map<string, { dx: number; dy: number }>()
-      for (const rfId of sel.nodes) {
-        const u = unwrapId(rfId)
-        if (!u) continue
-        if (u.type === 'node') {
-          const ln = snapNow.layout.nodes[u.id]
-          const s = snapNow.nodes.find((n) => n.id === u.id)
-          const gid = ln?.group_id ?? s?.group_id ?? null
-          if (gid && sel.nodes.has(groupRfId(gid))) continue // moved with its selected group
-          const group = gid ? snapNow.layout.groups.find((g) => g.id === gid) : undefined
-          if (!ln || ln.frozen || group?.frozen) continue
-          ops.push({ op: 'set_node_layout', node_id: u.id, patch: { x: Math.round(ln.x + dx), y: Math.round(ln.y + dy) } })
-        } else if (u.type === 'sticky') {
-          const note = snapNow.layout.notes.find((n) => n.id === u.id)
-          if (!note) continue
-          ops.push({ op: 'update_sticky', note_id: u.id, patch: { x: Math.round(note.x + dx), y: Math.round(note.y + dy) } })
-        } else if (u.type === 'group') {
-          const g = snapNow.layout.groups.find((item) => item.id === u.id)
-          if (!g || g.frozen) continue
-          ops.push({ op: 'update_group', group_id: u.id, patch: { x: Math.round(g.x + dx), y: Math.round(g.y + dy) } })
-          groupDeltas.set(u.id, { dx, dy })
-        }
-      }
-      if (groupDeltas.size > 0) {
-        const movedChildren: Array<{ id: string; x: number; y: number }> = []
-        const graphNodes = snapNow.graph?.nodes ?? snapNow.nodes.map((n) => ({ id: n.id }))
-        for (const gn of graphNodes) {
-          const ln = snapNow.layout.nodes[gn.id]
-          const s = snapNow.nodes.find((n) => n.id === gn.id)
-          const gid = ln?.group_id ?? s?.group_id ?? null
-          const delta = gid ? groupDeltas.get(gid) : undefined
-          if (delta && ln) movedChildren.push({ id: gn.id, x: Math.round(ln.x + delta.dx), y: Math.round(ln.y + delta.dy) })
-        }
-        if (movedChildren.length > 0) ops.push({ op: 'set_layout', nodes: movedChildren })
-      }
-      if (ops.length > 0) void store.patch(ops)
-    },
-    [store],
-  )
+  // Immediate local arrow-key moves; one batched patch after ~250ms of quiet.
+  const nudgeQueue = useNudgeQueue({
+    selectedRef: selectionRef,
+    snapRef,
+    setNodes,
+    commit: (ops) => void store.patch(ops),
+  })
+  const nudgeSelection = nudgeQueue.nudge
 
   useEffect(() => {
     if (!menu) return
@@ -1686,123 +1571,26 @@ function FlowInner({
     return () => document.removeEventListener('mousedown', onDown, true)
   }, [menu])
 
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        if (menu) {
-          event.stopPropagation()
-          setMenu(null)
-          return
-        }
-        if (connectRef.current) {
-          event.stopPropagation()
-          setConnectFrom(null)
-          return
-        }
-        if (helpOpen) {
-          event.stopPropagation()
-          setHelpOpen(false)
-          return
-        }
-        if (selectionRef.current.nodes.size > 0 || selectionRef.current.edges.size > 0) {
-          event.preventDefault()
-          clearSelection()
-        }
-      }
-      if (isEditableTarget(event.target)) return
-      if (hasOpenModal()) return
-      const mod = event.metaKey || event.ctrlKey
-      if (mod) {
-        if (event.altKey) return
-        if (event.key.toLowerCase() === 'd') {
-          event.preventDefault()
-          duplicateSelection()
-        }
-        return
-      }
-      if (event.altKey) return
-      if (event.code === 'Space' || event.key === ' ') {
-        const targetEl = event.target as Element | null
-        if (
-          targetEl &&
-          typeof targetEl.closest === 'function' &&
-          targetEl.closest('button, a, input, textarea, select, [contenteditable="true"]')
-        ) {
-          return
-        }
-        event.preventDefault()
-        if (!event.repeat) setSpaceHeld(true)
-        return
-      }
-      if (event.key === 'Delete' || event.key === 'Backspace') {
-        if (selectionRef.current.nodes.size > 0 || selectionRef.current.edges.size > 0) {
-          event.preventDefault()
-          deleteSelection()
-        }
-        return
-      }
-      if (event.key.startsWith('Arrow')) {
-        if (selectionRef.current.nodes.size === 0) return
-        event.preventDefault()
-        const step = event.shiftKey ? 10 : 1
-        if (event.key === 'ArrowLeft') nudgeSelection(-step, 0)
-        else if (event.key === 'ArrowRight') nudgeSelection(step, 0)
-        else if (event.key === 'ArrowUp') nudgeSelection(0, -step)
-        else if (event.key === 'ArrowDown') nudgeSelection(0, step)
-        return
-      }
-      if (event.key === '?') {
-        setHelpOpen(true)
-        return
-      }
-      if (event.shiftKey) return
-      const key = event.key.toLowerCase()
-      if (key === 'f') {
-        event.preventDefault()
-        fitAll()
-      } else if (key === 'v') {
-        setToolMode('select')
-      } else if (key === 'h') {
-        setToolMode('pan')
-      } else if (key === 'n') {
-        event.preventDefault()
-        createNodeAtCenter()
-      } else if (key === 'g') {
-        event.preventDefault()
-        createGroupAtCenter()
-      } else if (key === 's') {
-        event.preventDefault()
-        createStickyAtCenter()
-      }
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [
-    menu,
+  useCanvasKeyboard({
+    menu: Boolean(menu),
+    closeMenu: () => setMenu(null),
+    hasConnectSource: () => Boolean(connectRef.current),
+    cancelConnect: () => setConnectFrom(null),
     helpOpen,
-    rf,
-    fitAll,
+    closeHelp: () => setHelpOpen(false),
+    hasSelection: () => selectionRef.current.nodes.size > 0 || selectionRef.current.edges.size > 0,
+    clearSelection,
     duplicateSelection,
     deleteSelection,
-    nudgeSelection,
+    nudge: nudgeSelection,
+    setSpaceHeld,
+    fitAll,
+    setToolMode,
     createNodeAtCenter,
     createGroupAtCenter,
     createStickyAtCenter,
-    clearSelection,
-  ])
-
-  useEffect(() => {
-    const onUp = (event: KeyboardEvent) => {
-      if (event.code === 'Space' || event.key === ' ') setSpaceHeld(false)
-    }
-    const onBlur = () => setSpaceHeld(false)
-    window.addEventListener('keyup', onUp)
-    window.addEventListener('blur', onBlur)
-    return () => {
-      window.removeEventListener('keyup', onUp)
-      window.removeEventListener('blur', onBlur)
-    }
-  }, [])
+    openHelp: () => setHelpOpen(true),
+  })
 
   useEffect(() => {
     if (!helpOpen) return
@@ -2056,7 +1844,6 @@ function FlowInner({
     [theme],
   )
 
-  const guideOffset = 10000
   const menuCard = menu?.kind === 'node' ? snap.nodes.find((n) => n.id === menu.nodeId) : undefined
   const menuEdge = menu?.kind === 'edge' ? (snap.edges ?? []).find((e) => e.id === menu.edgeId) : undefined
   const menuGroup = menu?.kind === 'group' ? snap.layout.groups.find((g) => g.id === menu.groupId) : undefined
@@ -2087,6 +1874,13 @@ function FlowInner({
         onNodesChange={handleNodesChange}
         onEdgesChange={handleEdgesChange}
         onConnect={handleConnect}
+        onReconnect={handleReconnect}
+        onReconnectStart={() => {
+          interactingRef.current = true
+          }}
+        onReconnectEnd={() => {
+          interactingRef.current = false
+          }}
         onConnectStart={handleConnectStart}
         onConnectEnd={handleConnectEnd}
         onNodeClick={handleNodeClick}
@@ -2094,9 +1888,9 @@ function FlowInner({
         onNodeContextMenu={handleNodeContextMenu}
         onEdgeContextMenu={handleEdgeContextMenu}
         onPaneContextMenu={handlePaneContextMenu}
-        onNodeDragStart={handleDragStart}
-        onNodeDrag={handleDrag}
-        onNodeDragStop={handleDragStop}
+        onNodeDragStart={drag.onDragStart}
+        onNodeDrag={drag.onDrag}
+        onNodeDragStop={drag.onDragStop}
         onSelectionChange={handleSelectionChange}
         onPaneClick={handlePaneClick}
         defaultViewport={initialViewport}
@@ -2105,7 +1899,8 @@ function FlowInner({
         minZoom={0.2}
         maxZoom={2.5}
         panOnDrag={toolMode === 'pan' || spaceHeld ? true : [1]}
-        panOnScroll={false}
+        panOnScroll={panMode === 'trackpad'}
+        zoomOnScroll={panMode !== 'trackpad'}
         panActivationKeyCode="Space"
         selectionOnDrag={toolMode === 'select' && !spaceHeld}
         selectionKeyCode="Shift"
@@ -2117,7 +1912,10 @@ function FlowInner({
         nodesDraggable
         nodesConnectable
         elementsSelectable
-        onlyRenderVisibleElements={false}
+        // Virtualization only pays off beyond ~150 nodes: at 100 nodes it
+        // trades steady 16.7 ms pan/drag frames for mount spikes, and the
+        // measured click→paint win is negligible.  See docs/e2e-report §14.
+        onlyRenderVisibleElements={syncSnap.nodes.length > 150}
         proOptions={{ hideAttribution: true }}
         connectionRadius={36}
         className="cc-flow"
@@ -2140,22 +1938,7 @@ function FlowInner({
           />
         ) : null}
         <LodWatcher onChange={setLodFar} />
-        <ViewportPortal>
-          {guides.vertical.map((x, index) => (
-            <div
-              key={`v-${index}-${x}`}
-              className="cc-helper-line cc-helper-line-v"
-              style={{ transform: `translate(${x}px, -${guideOffset}px)`, height: guideOffset * 2 }}
-            />
-          ))}
-          {guides.horizontal.map((y, index) => (
-            <div
-              key={`h-${index}-${y}`}
-              className="cc-helper-line cc-helper-line-h"
-              style={{ transform: `translate(-${guideOffset}px, ${y}px)`, width: guideOffset * 2 }}
-            />
-          ))}
-        </ViewportPortal>
+        <CanvasGuides store={guidesRef.current} />
       </ReactFlow>
 
       <svg className="cc-edge-defs" width="0" height="0" aria-hidden="true" focusable="false">
@@ -2232,6 +2015,8 @@ function FlowInner({
         onCreateSticky={createStickyAtCenter}
         showMinimap={showMinimap}
         onToggleMinimap={() => setShowMinimap((value) => !value)}
+        panMode={panMode}
+        onTogglePanMode={() => void togglePanMode()}
         helpOpen={helpOpen}
         onToggleHelp={() => setHelpOpen((value) => !value)}
       />

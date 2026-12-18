@@ -19,6 +19,7 @@ import {
   CARD_DEFAULT_WIDTH,
   type FlowActions,
 } from '../../packages/web-ui/src/flow'
+import { createFlowDecorator } from '../../packages/web-ui/src/flow-decorate'
 
 const actions: FlowActions = {
   renameNode() {},
@@ -267,10 +268,11 @@ describe('flow dependency & reason data', () => {
   it('marks focused chain classes, dims unrelated cards/edges and exposes reason + done edge state', () => {
     const snap = snapshot()
     const chain = dependencyChain(snap, 'b')!
-    const built = buildFlowElements(snap, {
-      showThumbs: true,
-      lens: 'status',
-      actions,
+    const base = buildFlowElements(snap, { showThumbs: true, lens: 'status', actions })
+    const built = createFlowDecorator().decorate(base.nodes, base.edges, {
+      selectedNodeIds: new Set(),
+      selectedEdgeIds: new Set(),
+      pulseNodeIds: new Set(),
       dependency: chain,
     })
     const byId = new Map(built.nodes.filter((n) => n.type === 'card').map((n) => [(n.data as any).nodeId, n]))
@@ -283,7 +285,13 @@ describe('flow dependency & reason data', () => {
     expect(byId.get('d')!.className).toContain('cc-node-dep-related')
 
     const single = dependencyChain(snap, 'a')!
-    const builtA = buildFlowElements(snap, { showThumbs: true, lens: 'status', actions, dependency: single })
+    const baseA = buildFlowElements(snap, { showThumbs: true, lens: 'status', actions })
+    const builtA = createFlowDecorator().decorate(baseA.nodes, baseA.edges, {
+      selectedNodeIds: new Set(),
+      selectedEdgeIds: new Set(),
+      pulseNodeIds: new Set(),
+      dependency: single,
+    })
     const cardsA = new Map(builtA.nodes.filter((n) => n.type === 'card').map((n) => [(n.data as any).nodeId, n]))
     expect(cardsA.get('d')!.className).toContain('cc-node-dep-dim')
     const edgeById = new Map(builtA.edges.map((e) => [(e.data as any).edgeId, e]))

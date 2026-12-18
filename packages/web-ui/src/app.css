@@ -1439,12 +1439,12 @@ html:not([data-theme='light']):not([data-cc-theme='light']) body:not([data-theme
   z-index: 2;
   padding: 1px 5px;
   border-radius: 999px;
-  background: rgba(8, 12, 20, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(8, 12, 20, 0.82);
   color: #fff;
   font-size: 9px;
   font-weight: 650;
   line-height: 1.4;
-  backdrop-filter: blur(4px);
 }
 .cc-cover-pin {
   position: absolute;
@@ -1456,10 +1456,10 @@ html:not([data-theme='light']):not([data-cc-theme='light']) body:not([data-theme
   justify-content: center;
   width: 18px;
   height: 18px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
   border-radius: 6px;
-  background: rgba(8, 12, 20, 0.62);
+  background: rgba(8, 12, 20, 0.74);
   color: #fff;
-  backdrop-filter: blur(4px);
 }
 /* Reserved Phase-3 action: convert cover / render SVG badge button. */
 .cc-cover-svg-btn {
@@ -1475,10 +1475,9 @@ html:not([data-theme='light']):not([data-cc-theme='light']) body:not([data-theme
   padding: 0;
   border: 1px solid rgba(255, 255, 255, 0.28);
   border-radius: 7px;
-  background: rgba(8, 12, 20, 0.62);
+  background: rgba(8, 12, 20, 0.74);
   color: #fff;
   cursor: pointer;
-  backdrop-filter: blur(6px);
   transition: background 0.14s ease, transform 0.14s ease;
 }
 .cc-cover-svg-btn:hover { background: var(--cc-brand); transform: scale(1.05); }
@@ -1644,10 +1643,9 @@ html:not([data-theme='light']):not([data-cc-theme='light']) body:not([data-theme
   height: 28px;
   padding: 3px 9px 3px 5px;
   overflow: hidden;
-  border: 1px solid var(--cc-border);
+  border: 1px solid var(--cc-glass-border);
   border-radius: var(--cc-r-pill);
   background: var(--cc-surface);
-  backdrop-filter: blur(12px) saturate(1.1);
   box-shadow: var(--cc-shadow-sm);
   color: var(--cc-text);
 }
@@ -1909,7 +1907,7 @@ html:not([data-theme='light']):not([data-cc-theme='light']) body:not([data-theme
 .cc-edge-label-wrap-ghost { pointer-events: none; }
 .cc-edge-label {
   --cc-el-line: var(--cc-glass-border);
-  --cc-el-bg: color-mix(in srgb, var(--cc-glass-strong) 92%, transparent);
+  --cc-el-bg: color-mix(in srgb, var(--cc-glass-strong) 96%, transparent);
   --cc-el-ink: var(--cc-text-2);
   max-width: 200px;
   padding: 1px 8px;
@@ -1919,7 +1917,6 @@ html:not([data-theme='light']):not([data-cc-theme='light']) body:not([data-theme
   border: 1px solid var(--cc-el-line);
   border-radius: var(--cc-r-pill);
   background: var(--cc-el-bg);
-  backdrop-filter: blur(8px);
   box-shadow: none;
   color: var(--cc-el-ink);
   font-size: 10px;

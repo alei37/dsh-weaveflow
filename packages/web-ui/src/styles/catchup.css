@@ -1,0 +1,287 @@
+/* Stage 3.1 — 统一「协同待办 / 回放条」(catch-up bar).
+ *
+ * Floating overlay inside the canvas area: absolutely positioned (never pushes
+ * layout), one 36px line, plus a ≤6-row scroll list once expanded. Tokens only
+ * so light/dark and the 400–650px sidebar widths stay consistent; scoped to
+ * `.cc-catchup-*` so nothing else shifts. The panel hides it while a drawer,
+ * sheet or the command palette is open (conditional render, not CSS). */
+
+.cc-catchup {
+  position: absolute;
+  top: 8px;
+  left: 10px;
+  z-index: 28;
+  display: flex;
+  flex-direction: column;
+  width: min(620px, calc(100% - 20px));
+  max-width: calc(100% - 20px);
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--cc-glass-border);
+  border-radius: 12px;
+  background: var(--cc-glass-strong);
+  backdrop-filter: blur(16px) saturate(1.15);
+  box-shadow: var(--cc-shadow-md);
+  color: var(--cc-text);
+  animation: cc-pop 0.14s ease-out;
+}
+
+/* ------------------------------- one-line bar --------------------------- */
+.cc-catchup-bar {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  flex: 0 0 auto;
+  height: 36px;
+  min-width: 0;
+  padding: 0 5px 0 10px;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.cc-catchup-collapsed .cc-catchup-bar {
+  height: 32px;
+}
+.cc-catchup-summary {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--cc-text);
+  font-size: 11.5px;
+  font-weight: 650;
+  line-height: 1.2;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cc-catchup-total {
+  white-space: nowrap;
+}
+.cc-catchup-breakdown {
+  color: var(--cc-text-3);
+  font-weight: 550;
+}
+.cc-catchup-spacer {
+  flex: 1 1 auto;
+  min-width: 4px;
+}
+
+.cc-catchup-nav,
+.cc-catchup-read,
+.cc-catchup-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  flex: 0 0 auto;
+  height: 26px;
+  padding: 0 7px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--cc-text-2);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+.cc-catchup-nav:hover,
+.cc-catchup-toggle:hover {
+  background: var(--cc-hover);
+  color: var(--cc-text);
+}
+.cc-catchup-nav-icon {
+  font-size: 13px;
+  line-height: 1;
+}
+.cc-catchup-read {
+  border-color: var(--cc-border);
+  background: var(--cc-surface);
+  color: var(--cc-text-2);
+}
+.cc-catchup-read:hover:not(:disabled) {
+  border-color: var(--cc-brand-line);
+  color: var(--cc-brand);
+}
+.cc-catchup-read:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.cc-catchup-toggle {
+  color: var(--cc-brand);
+}
+.cc-catchup-toggle:hover {
+  background: var(--cc-brand-soft);
+  color: var(--cc-brand);
+}
+
+/* ------------------------------ expanded list --------------------------- */
+.cc-catchup-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  /* Exactly six 29px rows (+5 gaps + 2/5px padding); the 7th scrolls in. */
+  max-height: 186px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 2px 4px 5px;
+  border-top: 1px solid var(--cc-hairline);
+  scrollbar-width: thin;
+}
+.cc-catchup-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: 0 0 auto;
+  min-width: 0;
+  border-radius: 8px;
+}
+.cc-catchup-row-active {
+  background: var(--cc-brand-soft);
+  box-shadow: inset 2px 0 0 var(--cc-brand);
+}
+.cc-catchup-row-main {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 29px;
+  padding: 0 6px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.cc-catchup-row-main:hover {
+  background: var(--cc-hover);
+}
+.cc-catchup-row-kind {
+  flex: 0 0 auto;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 5px;
+  background: var(--cc-bg-soft);
+  color: var(--cc-text-2);
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 17px;
+}
+.cc-catchup-row[data-kind='unread'] .cc-catchup-row-kind {
+  background: var(--cc-brand-soft);
+  color: var(--cc-brand);
+}
+.cc-catchup-row[data-kind='proposal'] .cc-catchup-row-kind {
+  background: var(--cc-ghost-soft);
+  color: var(--cc-ghost);
+}
+.cc-catchup-row[data-kind='gate'] .cc-catchup-row-kind {
+  background: var(--cc-warn-soft);
+  color: var(--cc-warn);
+}
+.cc-catchup-row[data-kind='issue'] .cc-catchup-row-kind {
+  background: var(--cc-danger-soft);
+  color: var(--cc-danger);
+}
+.cc-catchup-row-title {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--cc-text);
+  font-size: 11.5px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cc-catchup-row-detail {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--cc-text-3);
+  font-size: 10.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cc-catchup-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: 0 0 auto;
+  padding-right: 4px;
+}
+.cc-catchup-act {
+  height: 22px;
+  padding: 0 6px;
+  border: 1px solid var(--cc-border);
+  border-radius: 6px;
+  background: var(--cc-surface-2);
+  color: var(--cc-text-2);
+  font-family: inherit;
+  font-size: 10.5px;
+  font-weight: 650;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+.cc-catchup-act-approve {
+  border-color: var(--cc-ok-line);
+  background: var(--cc-ok-soft);
+  color: var(--cc-ok);
+}
+.cc-catchup-act-approve:hover {
+  border-color: var(--cc-ok);
+}
+.cc-catchup-act-reject {
+  border-color: var(--cc-danger-line);
+  background: var(--cc-danger-soft);
+  color: var(--cc-danger);
+}
+.cc-catchup-act-reject:hover {
+  border-color: var(--cc-danger);
+}
+
+/* ------------------------- narrow sidebar tuning ------------------------ */
+@container cc-canvas (max-width: 560px) {
+  .cc-catchup {
+    left: 8px;
+    width: calc(100% - 16px);
+    max-width: calc(100% - 16px);
+  }
+  .cc-catchup-bar {
+    height: 34px;
+    gap: 2px;
+    padding: 0 4px 0 8px;
+  }
+  .cc-catchup-summary {
+    font-size: 11px;
+  }
+  .cc-catchup-nav {
+    padding: 0 5px;
+  }
+  .cc-catchup-nav-label {
+    display: none;
+  }
+}
+@container cc-canvas (max-width: 430px) {
+  /* At the narrowest supported width the per-kind breakdown is the first to
+     go — the total and every action still fit on the one line. */
+  .cc-catchup-breakdown {
+    display: none;
+  }
+}
+@container cc-canvas (max-width: 400px) {
+  .cc-catchup-read {
+    padding: 0 5px;
+    font-size: 10.5px;
+  }
+  .cc-catchup-nav,
+  .cc-catchup-toggle {
+    padding: 0 4px;
+  }
+}

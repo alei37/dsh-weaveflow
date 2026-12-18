@@ -100,7 +100,7 @@ describe('dark grouping, edges and media', () => {
   it('thickens group lanes and lifts the label surface in dark', () => {
     expect(CSS).toContain('color-mix(in srgb, var(--cc-group-color) 28%, var(--cc-border))')
     expect(CSS).toContain('color-mix(in srgb, var(--cc-group-color) 7%, transparent)')
-    expect(CSS).toContain('--cc-el-bg: color-mix(in srgb, var(--cc-glass-strong) 92%, transparent)')
+    expect(CSS).toContain('--cc-el-bg: color-mix(in srgb, var(--cc-glass-strong) 96%, transparent)')
     expect(CSS).toContain('--cc-el-ink: var(--cc-text-2)')
   })
 
