@@ -98,6 +98,10 @@
 - 回归：`stage9` 响应式 13/13、`stage10` 交互 8/8、`drag-stability` PASS。
 - 门禁：891 tests / 59 files（+2）、`build` 成功、`verify 46/46`。
 
+### 收尾：CI 红灯修复（`abfb937`）
+
+R4 推送后 CI 在 `tests/integration/stage5-review-consistency.test.ts` 失败：patch 已生效、`canvas_read` 已是最新，但 `BRIEFING.md` 的写入是防抖异步的，直接读文件有时读到上一版（本地快，CI 慢才暴露）。修法不是放宽断言：新增 `waitForBriefing(check)` 轮询到期望状态，再做原严格断言；本文件连续 5 次通过，CI `abfb937` success。
+
 ## 循环结束（MAX_ROUNDS = 4 已用尽）
 
 剩余事项（不阻塞发布，留待下一轮评估）
