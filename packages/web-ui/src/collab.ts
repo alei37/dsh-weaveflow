@@ -9,6 +9,7 @@ import { NODE_STATUSES, statusLabel } from '@dsh-weaveflow/core/protocol'
 import type {
   ActivityActor,
   ActivityEntry,
+  BoardLinkInfo,
   BoardSnapshot,
   NodeStatus,
   NodeSummary,
@@ -175,6 +176,22 @@ export function boardProgress(snapshot: BoardSnapshot | null | undefined): Board
   const done = counts.done
   const percent = total > 0 ? Math.round((done / total) * 100) : 0
   return { total, done, percent, counts }
+}
+
+/**
+ * Compact sub-board progress label for `board_link` cards, e.g.
+ * `3/8 完成 · 阻塞 1 · 待审 2 · 已暂停`. Missing child boards win over counts.
+ */
+export function boardLinkProgressLabel(link: BoardLinkInfo | null | undefined): string {
+  if (!link) return ''
+  if (link.missing) return '子画板缺失'
+  const parts = [`${link.done}/${link.total} 完成`]
+  const blocked = link.blocked ?? 0
+  if (blocked > 0) parts.push(`阻塞 ${blocked}`)
+  const waiting = link.waiting_review ?? 0
+  if (waiting > 0) parts.push(`待审 ${waiting}`)
+  if (link.paused) parts.push('已暂停')
+  return parts.join(' · ')
 }
 
 /* ------------------------------------------------------------------ */

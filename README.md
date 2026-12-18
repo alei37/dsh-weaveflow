@@ -38,7 +38,7 @@
 ### 2.1 多画板与紧凑顶栏
 
 - 顶部只有一条 ≤44px 的紧凑顶栏，**常驻主区仅保留 4 项**：① 画板切换下拉（新建 / 重命名 / 置顶 / 归档 / 删除；删除时目录移入 `.dsh-canvas/trash/`，不丢数据）+ `done/total` 微型进度条；② 画布 / 清单视图切换；③ **「需我处理」** 按钮（聚合待审批门 + 阻塞/失败节点 + 待审提议 + 待确认预览，角标显示总数；点击打开紧凑面板，分类列出并支持点击定位节点、打开提议/预览，底部提供「查看全部待办」「定位问题节点」「聚焦当前前沿」）；④ `⋯` 菜单。
-- `⋯` 菜单收拢全部次级能力：快速定位（⌘K）、动态、撤销 / 重做、**视角透镜**（状态 / 负责人 / 评审）、**状态筛选**（全部 / **当前前沿** / 进行中 / 待审批 / 阻塞与异常 / 待处理提议，含匹配计数与当前项；激活筛选时 `⋯` 出现提示点）、**阶段快速跳转**（各分组标签与完成数）、画布操作（缩略图开关 / 暂停恢复 / 刷新 / 协作设置）以及**连接状态明细**（实时连接文案、同步中/错误指示）。顶栏在 DSH 400–650px 右侧边栏（实测 480px）保持单行 44px、四项均完整可见且无横向溢出。
+- `⋯` 菜单收拢全部次级能力：快速定位（⌘K）、动态、撤销 / 重做、**视角透镜**（状态 / 负责人 / 评审）、**状态筛选**（全部 / **当前前沿** / 进行中 / 待审批 / 阻塞与异常 / 待处理提议，含匹配计数与当前项；激活筛选时 `⋯` 出现提示点）、**阶段快速跳转**（各分组标签与完成数）、**最近变动**（未读计数 + 「聚焦最近变动」/「标记已读」，见 §2.4.1）、画布操作（缩略图开关 / 暂停恢复 / 刷新 / **导出 JSON Canvas (.canvas)** / 协作设置）以及**连接状态明细**（实时连接文案、同步中/错误指示）。顶栏在 DSH 400–650px 右侧边栏（实测 480px）保持单行 44px、四项均完整可见且无横向溢出。
 - **全局态势与筛选**：画板切换按钮内嵌 `done/total` 微型进度条（悬停展示各状态计数）；「`⋯` → 筛选」一键切换「全部 / 当前前沿 / 进行中 / 待审批 / 阻塞与异常 / 待处理提议」（含各筛选计数），非匹配节点、连线与便签自动淡化（0.22，悬停 0.55），匹配项保持全亮，便于在大图中锁定问题链；菜单内同时保留快捷筛选 Popover 入口。激活筛选时 `⋯` 按钮出现提示点。
 - **当前推进前沿（Frontier）**：15–40 个节点时一键回答「现在执行到哪、卡在哪」——高亮全部 `ready / running / waiting_review / blocked / failed` 节点及其**直接上游连线**，其余 `done` 与远期待开始的 `pending` 平滑淡化（复用同一套淡化视觉）。入口有两处：`⋯` → 筛选、以及「需我处理」面板底部的「聚焦当前前沿」（同时定位到第一个前沿节点）。
 - **卡片下一步提示**：`ready` / `running` 节点若填写了 `next_action`，卡片底部以与 `blocked/failed` 原因条**同一槽位、同一排版的单行柔和信息条**展示（超出省略、`title` 全文），无需点开抽屉即可扫读全盘下一步；卡片高度不跳动，远景 LOD（zoom < 56%）自动隐藏。
@@ -95,9 +95,19 @@
 - **插入到当前对话**：把引用文本/摘要插入当前会话 composer，由人类继续编辑；
 - **跳转到负责会话**：打开节点 `owner_session` 所在会话（`uiWorkspace.openSession`）。
 
+### 2.4.1 外部 / AI 变更的「上次查看以来」标记
+
+离开画布再回来时，人类需要一眼看出 `ops.jsonl` 里哪些是 AI 或别的会话改的：
+
+- 面板对比前后快照，**只有不是自己这次 patch / 撤销产生的 rev** 才计入「未读」——同一会话自己的改动不会反过来提醒自己；原有 1.5 秒卡片脉冲保留，未读标记叠加在脉冲之上。
+- 未读节点在卡片右上角显示一个低噪音小圆点（`title` 给出「谁 · 多久之前 · 改了什么」，如 `设计会话 · 2 分钟前 · 状态改为 进行中`），绝对定位、不引起卡片高度跳变；**远景 LOD（zoom < 56%）自动隐藏**，全局扫描时不受干扰。
+- 打开节点抽屉即视为看过该节点并清除标记；`⋯` → 「最近变动」分组显示整板未读数，提供「聚焦最近变动」（复用现有淡化管线，只留未读节点与关联边）与「标记已读」（清空整板并 toast 提示）。未读 ledger 按画板持久化到 `localStorage`，重开面板/刷新后仍在。
+- 这与 `canvas_read(view="proposals")` 的 `recent_decisions`、`recent_activity` 一起构成双向回声：人类看见 AI 的改动，AI 也能看见人类的处置。
+
 ### 2.5 提议、预览、告警
 
 - **提议（Proposal）**：Agent 调用 `canvas_propose(reason, ops)` 提交待审批变更；也可由越界操作自动生成。人类可 **同意一次**、**同意并授权该范围**（自动把推导出的 scope/capability 写入 `acl.yaml` 的 `auto_grants`，后续同类修改免打扰）、**拒绝**。
+- **拒绝原因回声**：点「拒绝」不再走通用确认框，而是弹出轻量原因输入框（`拒绝原因（可选）`，≤200 字，留空即无原因）。原因会写入 `proposal.decision_reason`，并连同提议 ID、结果一起通过 `notifySession` 通知发起 AI 会话；已拒绝的提议在列表里保留一行「拒绝原因 …」，方便人类回看，也让 AI 用 `canvas_read(view="proposals").recent_decisions` 读到原因、不再重复试错。
 - **结构化变更清单**：每条提议可展开「变更清单」，逐条列出新增 / 删除 / 修改的节点、连线、分组、便签、产出物、正文/指令与自动化配置及关键字段的旧值 → 新值（覆盖全部 26 种 op；旧提议未记录 `ops` 时回退显示摘要提示）。快照中的 `ProposalSummary.ops` 携带原始操作，供人类审批前审阅。
 - **在画布中预览提议**：点击提议卡片「在画布中预览」会在画布上高亮受影响的既有节点/连线，并用与 Ghost Preview 相同的紫色虚线幽灵标出拟新增的节点/连线/分组/便签；顶部显示预览横幅与变更计数，可一键「查看提议」或「退出预览」。预览为纯前端模拟（不校验冻结/权限/冲突，也不落盘）；存在待确认 Preview 时两者互斥。
 - **预览（Preview）**：`preview_then_accept` 票据下，`canvas_patch` 不落盘，只返回文件级 before/after diff 与幽灵预览（节点/连线在画布上以虚线半透明显示）。人类点「接受并写入」才会真正写盘；拒绝则磁盘完全不变。接受前若文件或画板 rev 已变化，会返回 `PREVIEW_CONFLICT`。
@@ -142,6 +152,9 @@
 - **待人工审批 / 待评审**：收录**所有** `waiting_review` 节点（不只是审批门）——审批门标注 `审批门：<gate_mode>`，普通 `step / artifact` 等节点标注 `节点待评审（<kind>）`，并带源文件路径与 `next_action / blocker_reason / 摘要`；该集合与头部计数、`canvas_read(view="briefing").waiting_review`、顶栏「需我处理」完全一致，普通节点不会在简报里隐身；
 - **阻塞与失败节点**：`blocked / failed` 节点的卡点原因、下一步与对应 `.md` 文件路径；
 - **可执行下一步**：`ready` 节点的 `next_action`、负责会话与路径；
+- **画布便签（人类约束）**：画布上的便签（≤5 条，正文截断 160 字）——人类贴在画布上的全局约束因此对 AI 可见，不必再靠口头转述；
+- **自动流转**：`自动推进：开启/关闭 · 生效规则：N 条` + 最多 5 条启用规则（`on → 通知：…`），AI 能预判自动化会替它做什么、哪些状态会触发通知；
+- **子画板联动**：`board_link` 指向的子画板中**需要关注**的条目（缺失 / 有阻塞 / 有待审批），一行 `进度：done/total · N 个阻塞 · M 个待审批`，让 AI 在父画板就能发现下游卡点；
 - 其他未归档画板的一行进度摘要；
 - 末尾 **AI 协作约定**（2–3 行）：先读 `canvas_read(view="briefing")` / BRIEFING.md、认领未分配 ready 节点、完成或受阻时填写 `next_action` / `blocker_reason`，无权限的结构改动改用 `canvas_propose`。
 
@@ -151,6 +164,9 @@
 
 - `recent_notes`：最近 5 条人类批注 / 评审结论（`{ ts, node_id, node_ids, author, note_kind, verdict, text }`，正文截断 ~300 字），`recent_activity` 同样合并 notes（不再 `include_notes: false`）；
 - `since_rev`（可选整数参数）：传入后返回 `changes_since_rev = { since_rev, current_rev, ops_summary（rev > since_rev 的变更，最新在前，最多 50）, node_ids（涉及节点去重）, notes（该版本之后新增批注，最多 20） }`，长会话 AI 不必重读整份简报即可同步人机变更；`since_rev` 大于当前 rev 或没有变化时返回空结构而不报错，非 `briefing` 视图忽略该参数。
+- `sticky_notes`（人类便签，≤10 条：`id / text / color?`，超出以 `sticky_notes_truncated` 计数）、`automation`（`auto_advance / active_rules_count / rules[{on, notify}]`，仅生效规则）与 `board_links`（仅 `missing` 或 `blocked>0` 或 `waiting_review>0` 的子画板，≤10 条，带 `done / total / paused / blocked / waiting_review`）——与 `BRIEFING.md` 的新分区一一对应。
+- 邻居上下文：`node_detail` 的 `upstream` 额外带 `owner_session / blocker_reason / next_action`，`downstream` 额外带 `owner_session / gate_mode / next_action`，一次读取即可知道上下游「谁在做、卡在哪、下一步」。
+- `proposals` 视图除 `pending_proposals` 外返回 `recent_decisions`（最近 10 条已决提议：`status / decision / decided_at / decided_by / decision_reason / applied_rev / session_id / reason / summary`，最新在前，跳过 pending / superseded）与 `decisions_hint`；被拒后按 `decision_reason` 修正再提交，已批准可用 `applied_rev` 作为下次 `base_rev`。
 
 新启动的 AI 会话只需读取该文件即可发现当前活跃画板与需要人工介入的节点，无需人工提醒。
 
@@ -350,9 +366,9 @@ roles:
 | 工具 | 用途 | 关键参数 |
 |---|---|---|
 | `canvas_list_boards` | 列出工作区画板（进度、是否暂停、默认画板）及当前会话在各画板的角色/能力 | 无 |
-| `canvas_read` | 分层读取：`briefing`（态势简报：进度、`groups` 阶段进度摘要 `id/label/done/total`、可执行 ready 节点及 owner_session、`running` 进行中节点（结构同 ready，含 owner_session/summary/next_action）、阻塞/失败原因、`blocker_reason` / `next_action` 结构化交接字段、待审批门与待评审节点（`waiting_review` 全部节点，gate 带 `gate_mode`、其它节点带 `kind`）、待处理提议/预览计数、最近 10 条动态与最近 5 条人类/AI 批注 `recent_notes`；可选 `since_rev` 返回 `changes_since_rev`（增量 ops 摘要、涉及节点、新批注））、`summary`（拓扑+节点摘要+分组完成度+便签正文）、`subgraph`（节点邻域）、`node_detail`（正文/front matter/批注/产出元数据 + 默认附带 `upstream` / `downstream` 直接上下游精简上下文）、`layout`（坐标/分组/便签）、`proposals`（待审提议与预览） | `view`（必填）、`board_id`、`node_id`、`depth`、`include_neighbors`（仅 node_detail；默认 `true`，显式 `false` 可精简输出）、`include_notes`（仅 briefing；默认 `true`）、`since_rev`（仅 briefing；返回该 rev 之后的增量，窗口滚过锚点时带 `truncated=true` 与 `hint`） |
+| `canvas_read` | 分层读取：`briefing`（态势简报：进度、`groups` 阶段进度摘要 `id/label/done/total`、`sticky_notes` 人类便签（≤10 条，id/text/color）、`automation` 自动流转（auto_advance / active_rules_count / rules 的 on+notify）、`board_links` 需关注的子画板（missing 或 blocked>0 或 waiting_review>0）、可执行 ready 节点及 owner_session、`running` 进行中节点（结构同 ready，含 owner_session/summary/next_action）、阻塞/失败原因、`blocker_reason` / `next_action` 结构化交接字段、待审批门与待评审节点（`waiting_review` 全部节点，gate 带 `gate_mode`、其它节点带 `kind`）、待处理提议/预览计数、最近 10 条动态与最近 5 条人类/AI 批注 `recent_notes`；可选 `since_rev` 返回 `changes_since_rev`（增量 ops 摘要、涉及节点、新批注））、`summary`（拓扑+节点摘要+分组完成度+便签正文）、`subgraph`（节点邻域）、`node_detail`（正文/front matter/批注/产出元数据 + 默认附带 `upstream` / `downstream` 直接上下游精简上下文）、`layout`（坐标/分组/便签），`proposals`（待审提议与预览 + `recent_decisions` 最近已决提议与 `decisions_hint`） | `view`（必填）、`board_id`、`node_id`、`depth`、`include_neighbors`（仅 node_detail；默认 `true`，显式 `false` 可精简输出）、`include_notes`（仅 briefing；默认 `true`）、`since_rev`（仅 briefing；返回该 rev 之后的增量，窗口滚过锚点时带 `truncated=true` 与 `hint`） |
 | `canvas_create_board` | 创建项目工作流画板：`template=pipeline` 或直接传 `groups / nodes / edges` 一次建板并默认分组复合排版；工作区尚无画板时任何会话可直接创建，已有画板时需 `topology.write`（否则提示改用 `canvas_propose` 或请人类创建） | `title`、`id`、`template`、`groups`、`nodes`、`edges`、`auto_layout` |
-| `canvas_patch` | 声明式修改（节点/正文/边/布局/状态/产出/审批门/分组/便签/自动化）。`ops` 暴露**紧凑 schema**：`op` 的 22 项枚举 + 一段按 op 列出的必填字段速查（与 `canvas_propose` 共用同一份对象，序列化体积从 22.7 KB 降到 4.2 KB、约 −82%），完整字段校验在服务端 `op-specs.ts` 中执行，结构不合法仍返回 `INVALID_OP` 与 `op_index / expected_fields / field_hints / hint`；`gate_decision` 支持 `comment` 与 `reopen_loop_back`；支持 `auto_layout=true` 在同一提交内自动排版（带 `ticket_id` 时不可用）。若因缺少写入权限被拒（`FORBIDDEN` 且涉及 write 能力），返回保留原错误并附带 `hint` 与 `fallback: { tool: "canvas_propose", arguments: { board_id, reason, ops, base_rev? } }`，可直接将 `arguments` 传给 `canvas_propose`；冻结/仅 admin/仅人类操作/非权限错误不附加。返回 `PatchResult` | `ops`（必填）、`board_id`、`base_rev`、`ticket_id`、`auto_layout` |
+| `canvas_patch` | 声明式修改（节点/正文/边/布局/状态/产出/审批门/分组/便签/自动化）。`ops` 暴露**紧凑 schema**：`op` 的 22 项枚举 + 一段按 op 列出的必填字段速查（与 `canvas_propose` 共用同一份对象，序列化体积从 22.7 KB 降到 4.2 KB、约 −82%），完整字段校验在服务端 `op-specs.ts` 中执行，结构不合法仍返回 `INVALID_OP` 与 `op_index / expected_fields / field_hints / hint`；`gate_decision` 支持 `comment` 与 `reopen_loop_back`；支持 `auto_layout=true` 在同一提交内自动排版（带 `ticket_id` 时不可用）。若因缺少写入权限被拒（`FORBIDDEN` 且涉及 write 能力），返回保留原错误并附带 `hint` 与 `fallback: { tool: "canvas_propose", arguments: { board_id, reason, ops, base_rev? } }`，可直接将 `arguments` 传给 `canvas_propose`；冻结/仅 admin/仅人类操作/非权限错误不附加。返回 `PatchResult`；带 `base_rev` 的写入遇到 `CONFLICT` 时保留原 `error`，并附 `changes_since_rev`（冲突期间的新增变更摘要）与 `hint`（当前 rev / 传入 base_rev / 变更条数，提示可直接以新 `base_rev` 重试或先 `canvas_read(view="briefing")` 复核），可一次自纠 | `ops`（必填）、`board_id`、`base_rev`、`ticket_id`、`auto_layout` |
 | `canvas_auto_layout` | 对整板执行分组复合 ELK 排版（组内布局 → 分组包围盒 → 组间排列），返回 `PatchResult` 与 `layout_check`（重叠/越界/交叉边/悬空边） | `board_id`、`direction`（RIGHT/DOWN）、`base_rev` |
 | `canvas_propose` | 提交待人类审批的提议（任意只读会话可用）；同样校验 `ops` 结构与字段提示 | `reason`、`ops`（必填）、`board_id`、`requested_scope`、`base_rev` |
 | `canvas_note_append` | 追加侧车批注/评审结论（`review.write` 权限用于 review/qc 或带 verdict） | `node_id`、`text`（必填）、`board_id`、`kind`、`verdict`、`data` |
@@ -485,7 +501,7 @@ dsh plugin --profile web add link:$(pwd)
 插件本身无需配置项；行为由工作区文件控制：
 
 - **额外只读素材根**：若需要通过资产代理读取工作区外的图片根目录，可在 Host 侧构造 `WorkspaceStore` 时传 `assetRoots`（默认空）；资产代理仍会做 realpath containment 与图片类型白名单、SVG 安全响应头。
-- **是否自动导出 `.canvas`**：`WorkspaceStoreOptions.exportJsonCanvas`（默认 true；导出 JSON Canvas 1.0 到 `workflows/<id>/<id>.canvas`，便于外部工具读取）。
+- **导出 JSON Canvas**：`WorkspaceStoreOptions.exportJsonCanvas`（默认 true；落盘导出到 `workflows/<id>/<id>.canvas`，便于外部工具读取）。人类还可随时在 `⋯` → 「导出 JSON Canvas (.canvas)」按需下载（`GET /board/export?format=jsoncanvas`，只读、不提升 rev，文件名 `<标题>-<id>.canvas`），流程成果可直接导入 Obsidian / JSON Canvas 兼容工具。
 - **角色模板**：首次加载工作区时若 `.dsh-canvas/roles.yaml` 不存在，会写入内置的 5 个角色（pipeline_controller / layout_artist / qc_reviewer / worker / observer）；之后完全以文件为准。
 
 ---

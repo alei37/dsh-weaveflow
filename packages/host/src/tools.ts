@@ -23,8 +23,8 @@ import {
   NODE_STATUSES,
   buildNodeNeighbors,
   checkLayout,
+  recentProposalDecisions,
   suggestLayout,
-  type ActivityEntry,
   type BoardActivityResult,
   type BoardCreateRequest,
   type BoardCreateResult,
@@ -53,6 +53,15 @@ import {
   enrichInvalidOpError,
   validateAgentOps,
 } from './op-specs.js';
+import {
+  BRIEFING_ACTIVITY_LIMIT,
+  BRIEFING_RECENT_NOTES,
+  BRIEFING_SINCE_ACTIVITY_LIMIT,
+  briefingActivityEntry,
+  briefingChangesSince,
+  briefingNoteEntry,
+} from './briefing-window.js';
+import { buildConflictContext, type ConflictContext } from './conflict-context.js';
 import { decorateToolError } from './tool-guidance.js';
 import type { WorkspaceRegistry, WorkspaceRuntime } from './workspaces.js';
 
@@ -288,6 +297,75 @@ function compactStickyNotes(snapshot: BoardSnapshot) {
   }));
 }
 
+const BRIEFING_STICKY_LIMIT = 10;
+const BRIEFING_RULES_LIMIT = 10;
+const BRIEFING_LINKS_LIMIT = 10;
+const BRIEFING_SHORT_TEXT = 200;
+
+/**
+ * Sticky notes are human constraints written on the canvas. The briefing view
+ * keeps the first 10 (id/text/color only, no geometry) and reports how many
+ * were dropped, so the model knows to ask for `view="summary"` for the rest.
+ */
+function briefingStickyNotes(snapshot: BoardSnapshot) {
+  const notes = snapshot.layout?.notes ?? [];
+  return {
+    sticky_notes: notes.slice(0, BRIEFING_STICKY_LIMIT).map((note) => ({
+      id: note.id,
+      text: truncate(note.text ?? '', BRIEFING_SHORT_TEXT),
+      ...(note.color ? { color: note.color } : {}),
+    })),
+    ...(notes.length > BRIEFING_STICKY_LIMIT
+      ? { sticky_notes_truncated: notes.length - BRIEFING_STICKY_LIMIT }
+      : {}),
+  };
+}
+
+/**
+ * What the board does without the agent: auto-advance flag plus the active
+ * automation rules (`enabled === false` rules are skipped). `active_rules_count`
+ * is the true total; `rules` is capped so the payload stays small.
+ */
+function briefingAutomation(snapshot: BoardSnapshot) {
+  const automation = snapshot.graph?.automation;
+  const rules = Array.isArray(automation?.rules) ? automation.rules : [];
+  const active = rules.filter((rule) => rule.enabled !== false);
+  return {
+    auto_advance: automation?.auto_advance !== false,
+    active_rules_count: active.length,
+    rules: active.slice(0, BRIEFING_RULES_LIMIT).map((rule) => ({
+      on: String(rule.on ?? ''),
+      notify: Array.isArray(rule.notify) ? rule.notify.map((item) => String(item)) : [],
+    })),
+  };
+}
+
+/**
+ * Child boards reachable through `board_link` nodes, only those needing
+ * attention: the target board is missing, or it has blocked / waiting-review
+ * nodes. Healthy children stay out of the briefing payload.
+ */
+function briefingBoardLinks(snapshot: BoardSnapshot) {
+  const links = Object.values(snapshot.board_links ?? {}).filter(
+    (link) => link.missing === true || (link.blocked ?? 0) > 0 || (link.waiting_review ?? 0) > 0,
+  );
+  return {
+    board_links: links.slice(0, BRIEFING_LINKS_LIMIT).map((link) => ({
+      board_id: link.board_id,
+      title: link.title,
+      done: link.done,
+      total: link.total,
+      paused: link.paused,
+      missing: link.missing,
+      blocked: link.blocked ?? 0,
+      waiting_review: link.waiting_review ?? 0,
+    })),
+    ...(links.length > BRIEFING_LINKS_LIMIT
+      ? { board_links_truncated: links.length - BRIEFING_LINKS_LIMIT }
+      : {}),
+  };
+}
+
 /**
  * Per-group phase progress for the briefing view, matching BRIEFING.md's
  * `阶段进度` line: groups in `layout.groups` order, plus an `未分组` bucket
@@ -371,126 +449,10 @@ function briefingProblemNode(node: NodeSummary) {
   };
 }
 
-// ---------------------------------------------------------------------------
-// Briefing activity projections (Stage 2.2: human notes + incremental changes)
-// ---------------------------------------------------------------------------
-
-const BRIEFING_ACTIVITY_LIMIT = 10;
-const BRIEFING_SINCE_ACTIVITY_LIMIT = 200;
-const BRIEFING_RECENT_NOTES = 5;
-const BRIEFING_MAX_CHANGES = 50;
-const BRIEFING_MAX_NOTES = 20;
-const BRIEFING_NOTE_TEXT = 300;
-
-function activityActor(actor: ActivityEntry['actor']) {
-  return {
-    kind: actor.kind,
-    ...(actor.session_id ? { session_id: actor.session_id } : {}),
-    ...(actor.name ? { name: actor.name } : {}),
-  };
-}
-
-function activityNodeTitles(entry: ActivityEntry, titleById: Map<string, string>): string[] {
-  return entry.node_ids.map((id) => titleById.get(id) ?? id);
-}
-
-/** `recent_activity` entry: same six fields as before, note entries included. */
-function briefingActivityEntry(entry: ActivityEntry, titleById: Map<string, string>) {
-  return {
-    ts: entry.ts,
-    actor: activityActor(entry.actor),
-    source: entry.source,
-    summary: truncate(entry.summary, 300),
-    node_ids: entry.node_ids,
-    node_titles: activityNodeTitles(entry, titleById),
-  };
-}
-
-/** `recent_notes` / `changes_since_rev.notes` entry for one human note. */
-function briefingNoteEntry(entry: ActivityEntry) {
-  return {
-    ts: entry.ts,
-    node_id: entry.node_id ?? entry.node_ids[0] ?? '',
-    node_ids: entry.node_ids,
-    author: activityActor(entry.actor),
-    note_kind: entry.note_kind,
-    ...(entry.verdict ? { verdict: entry.verdict } : {}),
-    text: truncate(entry.text ?? entry.summary, BRIEFING_NOTE_TEXT),
-  };
-}
-
-function briefingChangesEntry(entry: ActivityEntry, titleById: Map<string, string>) {
-  return {
-    ...(typeof entry.rev === 'number' ? { rev: entry.rev } : {}),
-    ts: entry.ts,
-    actor: activityActor(entry.actor),
-    source: entry.source,
-    ...(entry.ops && entry.ops.length > 0 ? { ops: entry.ops } : {}),
-    node_ids: entry.node_ids,
-    node_titles: activityNodeTitles(entry, titleById),
-    summary: truncate(entry.summary, 300),
-  };
-}
-
-/**
- * `changes_since_rev` projection: change entries whose `rev` is newer than
- * `since_rev`, plus notes posted after that rev. Notes carry no rev, so the
- * newest change timestamp at/below `since_rev` is used as the watermark.
- * Out-of-range revs (or nothing newer) yield an empty payload instead of an
- * error.
- */
-function briefingChangesSince(
-  entries: ActivityEntry[],
-  titleById: Map<string, string>,
-  sinceRev: number,
-  currentRev: number,
-) {
-  const inRange = sinceRev <= currentRev;
-  const changeEntries = entries.filter(
-    (entry): entry is ActivityEntry & { rev: number } => entry.kind === 'change' && typeof entry.rev === 'number',
-  );
-  const changes = inRange ? changeEntries.filter((entry) => entry.rev > sinceRev) : [];
-  let cutoffTs = '';
-  if (inRange) {
-    for (const entry of changeEntries) {
-      if (entry.rev <= sinceRev && entry.ts > cutoffTs) cutoffTs = entry.ts;
-    }
-  }
-  // The activity window is capped (BRIEFING_SINCE_ACTIVITY_LIMIT): when the
-  // anchor rev has already rolled out of it we cannot date notes precisely, so
-  // mark the payload truncated and clamp to the oldest change still visible.
-  const truncated =
-    inRange && sinceRev > 0 && cutoffTs === '' && changeEntries.some((entry) => entry.rev > sinceRev);
-  const earliestChangeTs = changeEntries.reduce<string>((min, entry) => (min === '' || entry.ts < min ? entry.ts : min), '');
-  const lowerBound = cutoffTs !== '' ? cutoffTs : truncated ? earliestChangeTs : '';
-  const opsSummary = changes
-    .slice(0, BRIEFING_MAX_CHANGES)
-    .map((entry) => briefingChangesEntry(entry, titleById));
-  const nodeIds: string[] = [];
-  for (const entry of opsSummary) {
-    for (const id of entry.node_ids) if (!nodeIds.includes(id)) nodeIds.push(id);
-  }
-  const notes = inRange
-    ? entries
-        .filter((entry) => entry.kind === 'note' && (lowerBound === '' || entry.ts > lowerBound))
-        .slice(0, BRIEFING_MAX_NOTES)
-        .map(briefingNoteEntry)
-    : [];
-  return {
-    since_rev: sinceRev,
-    current_rev: currentRev,
-    ...(truncated
-      ? {
-          truncated: true,
-          window: entries.length,
-          hint: `活动窗口已截断（仅保留最近 ${entries.length} 条变更/批注）：窗口内找不到 rev ≤ ${sinceRev} 的锚点，ops_summary 只覆盖窗口内变更，批注仅保留窗口最早变更之后的条目；需要完整历史请读取不带 since_rev 的 briefing。`,
-        }
-      : {}),
-    ops_summary: opsSummary,
-    node_ids: nodeIds,
-    notes,
-  };
-}
+// Briefing activity projections (recent_activity / recent_notes /
+// changes_since_rev) live in ./briefing-window.ts; the stale-base_rev conflict
+// payload built from them lives in ./conflict-context.ts. Both modules are pure
+// so this file only wires them into the canvas_read / canvas_patch payloads.
 
 // ---------------------------------------------------------------------------
 // Context + board resolution
@@ -561,6 +523,14 @@ function compactNode(node: NodeSummary) {
     status: node.status,
   };
   if (node.summary) out.summary = truncate(node.summary, 240);
+  // Structured hand-off fields are what a fresh session needs to pick the node
+  // up (why it is stuck / what to do next); keep them next to the summary.
+  if (typeof node.blocker_reason === 'string' && node.blocker_reason.trim() !== '') {
+    out.blocker_reason = truncate(node.blocker_reason, 200);
+  }
+  if (typeof node.next_action === 'string' && node.next_action.trim() !== '') {
+    out.next_action = truncate(node.next_action, 200);
+  }
   if (node.tags && node.tags.length > 0) out.tags = node.tags;
   if (node.owner_session) out.owner_session = node.owner_session;
   if (node.owner_role) out.owner_role = node.owner_role;
@@ -770,6 +740,11 @@ async function readTool(registry: WorkspaceRegistry, args: Record<string, any>, 
         counts,
       },
       groups: briefingGroups(snapshot),
+      // Human constraints (sticky notes), what the board does without the
+      // agent (automation) and child boards that need attention.
+      ...briefingStickyNotes(snapshot),
+      automation: briefingAutomation(snapshot),
+      ...briefingBoardLinks(snapshot),
       ready: (snapshot.nodes ?? []).filter((node) => node.status === 'ready').map(briefingNode),
       running: (snapshot.nodes ?? []).filter((node) => node.status === 'running').map(briefingNode),
       blocked: (snapshot.nodes ?? []).filter((node) => node.status === 'blocked').map(briefingProblemNode),
@@ -939,8 +914,49 @@ async function readTool(registry: WorkspaceRegistry, args: Record<string, any>, 
           after_lines: countLines(file.after),
         })),
       })),
+    // Echo loop: what the human already decided (and why), so the model reads
+    // `decision_reason` instead of re-submitting the same rejected change.
+    recent_decisions: recentProposalDecisions(snapshot.proposals, 10),
+    decisions_hint:
+      'recent_decisions 为最近已决提议（最新在前，最多 10 条）；重试被拒绝的修改前先读 decision_reason（人类给出的原因），已批准的 applied_rev 可直接作为下一次 canvas_patch 的 base_rev。',
     alerts: snapshot.alerts ?? [],
   });
+}
+
+/**
+ * Build the stale-`base_rev` CONFLICT enrichment: the same incremental window
+ * as `canvas_read(view="briefing", since_rev=base_rev)` plus a one-line hint.
+ * Runs only on conflict (two extra store reads), and swallows read failures so
+ * an activity/read error can never replace the original CONFLICT response.
+ */
+async function conflictEnrichment(
+  runtime: WorkspaceRuntime,
+  boardId: string,
+  actor: PatchActor,
+  error: CanvasError,
+  baseRev: number,
+): Promise<ConflictContext | null> {
+  try {
+    const snapshot = await runtime.store.getSnapshot(boardId, actor);
+    const activity = await runtime.store.getBoardActivity(boardId, {
+      limit: BRIEFING_SINCE_ACTIVITY_LIMIT,
+      include_notes: true,
+    });
+    const entries = activity?.entries ?? [];
+    const currentRev = snapshot.rev;
+    const titleById = new Map((snapshot.nodes ?? []).map((node) => [node.id, node.title]));
+    const changes = briefingChangesSince(entries, titleById, baseRev, currentRev);
+    const count =
+      baseRev <= currentRev
+        ? entries.filter(
+            (entry) => entry.kind === 'change' && typeof entry.rev === 'number' && entry.rev > baseRev,
+          ).length
+        : 0;
+    return buildConflictContext({ error, currentRev, baseRev, count, changes });
+  } catch {
+    // Keep the plain conflict shape rather than turning it into INTERNAL_ERROR.
+    return null;
+  }
 }
 
 async function patchTool(registry: WorkspaceRegistry, args: Record<string, any>, exec: any): Promise<string> {
@@ -966,7 +982,7 @@ async function patchTool(registry: WorkspaceRegistry, args: Record<string, any>,
   }
   const ticketId = typeof args.ticket_id === 'string' && args.ticket_id.trim() ? args.ticket_id.trim() : undefined;
   if (ticketId) await runtime.forceRefresh();
-  let result: PatchResult = await runtime.store.patch(boardId, args.ops as CanvasOp[], {
+  let result: PatchResult & Partial<ConflictContext> = await runtime.store.patch(boardId, args.ops as CanvasOp[], {
     actor,
     ...(baseRev !== undefined ? { base_rev: baseRev } : {}),
     ...(ticketId ? { ticket_id: ticketId } : {}),
@@ -983,6 +999,13 @@ async function patchTool(registry: WorkspaceRegistry, args: Record<string, any>,
       ops: args.ops,
       ...(baseRev !== undefined ? { baseRev } : {}),
     });
+    // A stale `base_rev` is recoverable: tell the model what changed since its
+    // base and how to proceed. Only when the caller opted into rev checking —
+    // conflicts without `base_rev` keep the exact old shape.
+    if (result.error?.code === 'CONFLICT' && baseRev !== undefined) {
+      const context = await conflictEnrichment(runtime, boardId, actor, result.error, baseRev);
+      if (context) result = { ...result, ...context };
+    }
   }
   runtime.syncWatchers();
   return safeStringify(result);
@@ -1217,7 +1240,7 @@ const READ_PARAMS = {
       type: 'string',
       enum: ['briefing', 'summary', 'subgraph', 'node_detail', 'layout', 'proposals'],
       description:
-        '视图：briefing=态势简报（进度、groups 阶段进度 id/label/done/total、可执行 ready、running 进行中节点（含 owner_session/summary/next_action）、阻塞/失败原因+交接字段 blocker_reason/next_action、待审批门、待审提议/预览数、最近 10 条变更 recent_activity、最近 5 条人类批注/评审结论 recent_notes；传 since_rev 时另返回 changes_since_rev 增量）；summary=紧凑拓扑（节点/边/分组进度/便签，无坐标）；subgraph=某节点邻域（需 node_id/depth）；node_detail=节点正文+批注/产出清单（需 node_id）；layout=坐标与分组；proposals=待审提议与预览',
+        '视图：briefing=态势简报（进度、groups 阶段进度 id/label/done/total、sticky_notes 人类便签（最多 10 条，超出以 sticky_notes_truncated 给出条数）、automation 自动推进与生效规则（auto_advance / active_rules_count / rules：on + notify）、board_links 需关注的子画板（missing 或 blocked>0 或 waiting_review>0，最多 10 个）、可执行 ready、running 进行中节点（含 owner_session/summary/next_action）、阻塞/失败原因+交接字段 blocker_reason/next_action、待审批门、待审提议/预览数、最近 10 条变更 recent_activity、最近 5 条人类批注/评审结论 recent_notes；传 since_rev 时另返回 changes_since_rev 增量）；summary=紧凑拓扑（节点/边/分组进度/便签，无坐标）；subgraph=某节点邻域（需 node_id/depth）；node_detail=节点正文+批注/产出清单（需 node_id）；layout=坐标与分组；proposals=待审提议与预览，并含 recent_decisions（最近已决提议：decision_reason / applied_rev）与 decisions_hint',
     },
     board_id: { type: 'string', description: '画板 id；省略则使用默认画板' },
     node_id: { type: 'string', description: 'subgraph / node_detail 视图必填' },
@@ -1358,7 +1381,7 @@ export function registerAgentTools(deps: {
       name: 'canvas_read',
       definition: makeTool(
         'canvas_read',
-        '分层读取协作画布（避免上下文爆炸）；先用 canvas_list_boards 确认画板，读取后按需用 canvas_patch / canvas_note_append / canvas_propose：view=briefing 返回行动导向态势简报（进度、groups 阶段进度摘要 id/label/done/total（与 BRIEFING.md 一致）、ready 可执行节点含 owner_session、running 进行中节点含 owner_session/summary/next_action、阻塞/失败原因与交接字段 blocker_reason/next_action、waiting_review 待审批门、待审提议/预览数、最近 10 条 ops.jsonl 变更摘要与最近 5 条人类批注/评审 recent_notes；可传 since_rev 只取 changes_since_rev 增量（自该 rev 以来的变更 ops_summary、涉及 node_ids 与新批注，最多 50/20 条；窗口滚过锚点时带 truncated=true 与 hint，此时改用完整 briefing）；blocker_reason/next_action 可通过 canvas_patch 的 add_node/update_node 写入）；view=summary 返回紧凑拓扑、分组进度（id/label/collapsed/frozen/member_count/done_count）与便签（id/text），不含坐标与正文；subgraph 节点邻域；node_detail 读取节点正文/front matter/批注/指令/产出（修改前先读它），默认附带直接上下游上下文 upstream/downstream（include_neighbors=false 可精简）；layout 返回坐标/分组；proposals 返回待审提议与预览。先 briefing/summary 定位，再按需 node_detail。',
+        '分层读取协作画布（避免上下文爆炸）；先用 canvas_list_boards 确认画板，读取后按需用 canvas_patch / canvas_note_append / canvas_propose：view=briefing 返回行动导向态势简报（进度、groups 阶段进度摘要 id/label/done/total（与 BRIEFING.md 一致）、sticky_notes 便签（人类约束，id/text/color，最多 10 条，超出以 sticky_notes_truncated 计数）、automation 自动流转（auto_advance / active_rules_count / rules 的 on+notify，仅生效规则）、board_links 需关注的子画板（missing 或 blocked>0 或 waiting_review>0）、ready 可执行节点含 owner_session、running 进行中节点含 owner_session/summary/next_action、阻塞/失败原因与交接字段 blocker_reason/next_action、waiting_review 待审批门、待审提议/预览数、最近 10 条 ops.jsonl 变更摘要与最近 5 条人类批注/评审 recent_notes；可传 since_rev 只取 changes_since_rev 增量（自该 rev 以来的变更 ops_summary、涉及 node_ids 与新批注，最多 50/20 条；窗口滚过锚点时带 truncated=true 与 hint，此时改用完整 briefing）；blocker_reason/next_action 可通过 canvas_patch 的 add_node/update_node 写入）；view=summary 返回紧凑拓扑、分组进度（id/label/collapsed/frozen/member_count/done_count）与便签（id/text），不含坐标与正文；subgraph 节点邻域；node_detail 读取节点正文/front matter/批注/指令/产出（修改前先读它），默认附带直接上下游上下文 upstream/downstream（include_neighbors=false 可精简）；layout 返回坐标/分组；proposals 返回待审提议与预览并附 recent_decisions（最近已决提议的 decision_reason/applied_rev）与 decisions_hint。先 briefing/summary 定位，再按需 node_detail。',
         READ_PARAMS,
         (args, exec) => readTool(registry, args, exec),
       ),
@@ -1376,7 +1399,7 @@ export function registerAgentTools(deps: {
       name: 'canvas_patch',
       definition: makeTool(
         'canvas_patch',
-        `用声明式操作修改协作画布（节点属性/正文/交接字段 blocker_reason/next_action、连线、分组、布局、便签、产出物、指令、审批门、画板标题/暂停）。ops.items 用 op.enum + 紧凑字段记法（? 表示可选）列出 22 种高频操作：${AGENT_OP_NAMES.join(' / ')}；结构不合法会返回 INVALID_OP 并在 error.details 给出 op_index / expected_fields / field_hints。缺少直接写入权限时返回 FORBIDDEN，并附带 hint 与 fallback（可直接复用为 canvas_propose 的参数）。必须带 base_rev 做并发校验；批量增删节点/连线后建议传 auto_layout=true（或随后调用 canvas_auto_layout）自动整理整板；带 ticket_id 时修改必须严格落在票据范围且不能同时自动排版。不要直接编辑节点的 .md 文件；冻结/解冻仅由人类在画布上操作。`,
+        `用声明式操作修改协作画布（节点属性/正文/交接字段 blocker_reason/next_action、连线、分组、布局、便签、产出物、指令、审批门、画板标题/暂停）。ops.items 用 op.enum + 紧凑字段记法（? 表示可选）列出 22 种高频操作：${AGENT_OP_NAMES.join(' / ')}；结构不合法会返回 INVALID_OP 并在 error.details 给出 op_index / expected_fields / field_hints。缺少直接写入权限时返回 FORBIDDEN，并附带 hint 与 fallback（可直接复用为 canvas_propose 的参数）。必须带 base_rev 做并发校验（带 base_rev 的写入遇到 CONFLICT 时保留原 error 并附 changes_since_rev 与 hint，可据此以新 base_rev 重试或先用 canvas_read(view="briefing") 复核）；批量增删节点/连线后建议传 auto_layout=true（或随后调用 canvas_auto_layout）自动整理整板；带 ticket_id 时修改必须严格落在票据范围且不能同时自动排版。不要直接编辑节点的 .md 文件；冻结/解冻仅由人类在画布上操作。`,
         PATCH_PARAMS,
         (args, exec) => patchTool(registry, args, exec),
       ),

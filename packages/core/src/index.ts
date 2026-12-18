@@ -9,5 +9,6 @@ export * from './layout-check';
 export * from './canvas-export';
 export * from './automation';
 export * from './briefing';
+export * from './proposal-notify';
 export * from './node-context';
 export * from './store';

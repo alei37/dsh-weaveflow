@@ -27,10 +27,11 @@ import {
   IconX,
 } from './icons'
 import { shortId } from './ids'
-import { cn, formatDateTime, formatRelativeTime } from './util'
+import { cn, formatDateTime, formatRelativeTime, truncate } from './util'
 import type { CanvasStore } from './store'
 import type { ProposalsTab } from './types'
 import { ProposalDiffView } from './ProposalDiffView'
+import { ProposalRejectModal } from './ProposalRejectModal'
 
 type ConfirmFn = (request: ConfirmRequest) => void
 
@@ -87,6 +88,8 @@ export function ProposalsPanel(props: ProposalsPanelProps) {
   const { store, snapshot, onClose } = props
   const [tab, setTab] = useState<ProposalsTab>(props.initialTab ?? 'proposals')
   const [busyId, setBusyId] = useState<string | null>(null)
+  /** Proposal whose reject-reason dialog is open (Stage B2). */
+  const [rejectTarget, setRejectTarget] = useState<ProposalSummary | null>(null)
   useModalEscape(onClose, true)
 
   const proposals = useMemo<ProposalSummary[]>(() => {
@@ -136,15 +139,8 @@ export function ProposalsPanel(props: ProposalsPanelProps) {
       })
       return
     }
-    props.onConfirm({
-      title: '拒绝该提议？',
-      message: '拒绝后提议中的修改不会应用，发起会话会收到拒绝结果。',
-      confirmLabel: '拒绝提议',
-      danger: true,
-      run: async () => {
-        await runProposal(proposal, 'reject')
-      },
-    })
+    // Reject collects an optional reason instead of the generic confirm shell.
+    setRejectTarget(proposal)
   }
 
   const runPreview = async (preview: Preview, decision: 'accept' | 'reject'): Promise<void> => {
@@ -226,6 +222,16 @@ export function ProposalsPanel(props: ProposalsPanelProps) {
                 {proposal.requested_scope ? <span className="cc-meta-chip">申请范围：{proposal.requested_scope}</span> : null}
                 <span className="cc-meta-chip cc-mono">{shortId(proposal.id)}</span>
               </div>
+              {proposal.status === 'rejected' && proposal.decision_reason ? (
+                <div
+                  className="cc-proposal-decision"
+                  title={`${proposal.decision_reason}${proposal.decided_at ? ` · ${formatDateTime(proposal.decided_at)}` : ''}`}
+                  data-decision-reason={proposal.decision_reason}
+                >
+                  <span className="cc-proposal-decision-label">拒绝原因</span>
+                  <span className="cc-proposal-decision-text">{truncate(proposal.decision_reason, 120)}</span>
+                </div>
+              ) : null}
               <ProposalDiffView
                 proposal={proposal}
                 snapshot={snapshot}
@@ -242,7 +248,13 @@ export function ProposalsPanel(props: ProposalsPanelProps) {
                     <IconEye size={13} />
                     批准并授权
                   </button>
-                  <button type="button" className="cc-btn cc-btn-sm cc-btn-danger-ghost" disabled={busy} onClick={() => askProposal(proposal, 'reject')}>
+                  <button
+                    type="button"
+                    className="cc-btn cc-btn-sm cc-btn-danger-ghost"
+                    disabled={busy}
+                    data-reject-proposal={proposal.id}
+                    onClick={() => askProposal(proposal, 'reject')}
+                  >
                     <IconX size={13} />
                     拒绝
                   </button>
@@ -386,7 +398,8 @@ export function ProposalsPanel(props: ProposalsPanelProps) {
   }
 
   return (
-    <aside className="cc-sheet cc-proposals-sheet" role="dialog" aria-label="提议与告警" onMouseDown={(event) => event.stopPropagation()}>
+    <>
+      <aside className="cc-sheet cc-proposals-sheet" role="dialog" aria-label="提议与告警" onMouseDown={(event) => event.stopPropagation()}>
       <header className="cc-sheet-head">
         <div className="cc-sheet-title-row">
           <span className="cc-sheet-icon">
@@ -439,7 +452,15 @@ export function ProposalsPanel(props: ProposalsPanelProps) {
         {tab === 'previews' ? renderPreviews() : null}
         {tab === 'alerts' ? renderAlerts() : null}
       </div>
-    </aside>
+      </aside>
+      {rejectTarget ? (
+        <ProposalRejectModal
+          proposal={rejectTarget}
+          onSubmit={(reason) => store.decideProposal(rejectTarget.id, 'reject', reason)}
+          onClose={() => setRejectTarget(null)}
+        />
+      ) : null}
+    </>
   )
 }
 

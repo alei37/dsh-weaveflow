@@ -57,15 +57,17 @@ import { computePhases } from './phases'
 import { useThemeMode } from './theme'
 import { composeLocalReferenceText } from './refs'
 import { insertIntoComposer, openSessionInHost } from './dsh'
-import { getActivity } from './api'
+import { exportBoard as requestBoardExport, getActivity } from './api'
 import {
   activityActorLabel,
   activityNodeTarget,
   boardProgress,
+  changedNodeIds,
   filterCounts,
   formatActivityTime,
   searchBoard,
   statusFilterMatch,
+  type FilterMatch,
   type SearchHit,
   type StatusFilter,
 } from './collab'
@@ -80,12 +82,26 @@ import {
   defaultCardHeight,
 } from './flow'
 import { pushToast, type ToastKind } from './toast'
-import { basename, cn, copyText, isEditableTarget } from './util'
+import { basename, cn, copyText, errorMessage, isEditableTarget } from './util'
 import { shortId } from './ids'
 import { buildProposalPreview, proposalPreviewBanner } from './proposal-preview'
 import { canQuickSetStatus, quickStatusPatch, quickStatusToast } from './status-actions'
 import type { CanvasPanelApi, ProposalsTab } from './types'
 import type { CanvasStore } from './store'
+import { downloadJsonCanvas } from './export-actions'
+import {
+  describeNodeChange,
+  formatRecentChange,
+  latestEntryFor,
+  loadRecentChanges,
+  markBoardRead,
+  markNodesRead,
+  recordExternalChanges,
+  recentFocusMatch,
+  saveRecentChanges,
+  unreadNodeIds,
+  type RecentChangesState,
+} from './recent-changes'
 
 // The canvas (React Flow + ELK) is loaded on demand so the tab and header button
 // stay light and module-scope initialization of the graph library is deferred.
@@ -166,6 +182,12 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
   const phaseFocusRef = useRef<((groupId: string) => void) | null>(null)
   const focusNodeRef = useRef<CanvasFocusHandler | null>(null)
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all')
+  /** 「上次查看以来」 unread external/AI changes (Stage B1), persisted per profile. */
+  const [recentChanges, setRecentChanges] = useState<RecentChangesState>(() => loadRecentChanges())
+  /** Transient 「聚焦最近变动」 filter: dim everything except unread nodes. */
+  const [recentFocused, setRecentFocused] = useState(false)
+  const [exportBusy, setExportBusy] = useState(false)
+  const prevSnapRef = useRef<BoardSnapshot | null>(null)
   const [viewMode, setViewMode] = useState<'canvas' | 'list'>('canvas')
   const [searchOpen, setSearchOpen] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
@@ -190,8 +212,32 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
   const phases = useMemo(() => computePhases(snap), [snap])
   const progress = useMemo(() => boardProgress(snap), [snap])
   const attention = useMemo(() => buildAttentionSummary(snap), [snap])
-  const filterMatch = useMemo(() => statusFilterMatch(snap, statusFilter), [snap, statusFilter])
+  const activeBoardKey = snap?.board.id ?? null
+  const unreadIds = useMemo(
+    () => (activeBoardKey ? unreadNodeIds(recentChanges, activeBoardKey) : []),
+    [recentChanges, activeBoardKey],
+  )
+  const filterMatch = useMemo<FilterMatch>(() => {
+    if (recentFocused && snap) {
+      const focus = recentFocusMatch(snap, unreadIds)
+      // Nothing unread anymore (e.g. the nodes were removed): fall back to the
+      // status filter instead of dimming the whole board.
+      if (focus.active) return { filter: 'all', active: true, nodeIds: focus.nodeIds, edgeIds: focus.edgeIds }
+    }
+    return statusFilterMatch(snap, statusFilter)
+  }, [snap, statusFilter, recentFocused, unreadIds])
   const filterCountMap = useMemo(() => filterCounts(snap), [snap])
+  const unreadIdSet = useMemo(() => new Set(unreadIds), [unreadIds])
+  const unreadLabels = useMemo(() => {
+    if (!activeBoardKey) return {}
+    const now = Date.now()
+    const labels: Record<string, string> = {}
+    for (const nodeId of unreadIds) {
+      const entry = latestEntryFor(recentChanges, activeBoardKey, nodeId)
+      if (entry) labels[nodeId] = formatRecentChange(entry, now)
+    }
+    return labels
+  }, [recentChanges, activeBoardKey, unreadIds])
   const searchHits = useMemo(
     () => (searchOpen ? searchBoard(snap, searchQuery, { limit: 12 }) : []),
     [searchOpen, snap, searchQuery],
@@ -216,6 +262,7 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
     setActivityError(null)
     setActivityLoading(false)
     setStatusFilter('all')
+    setRecentFocused(false)
   }, [state.activeBoardId])
 
   useEffect(() => {
@@ -259,6 +306,57 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
       if (next) void store.selectBoard(next.id)
     }
   }, [state.phase, state.activeBoardId, state.snapshot, state.boards, store])
+
+  /* ------------------ 「上次查看以来」 external change ledger --------------- */
+
+  // Diff consecutive snapshots of the same board: when the new rev was not
+  // produced by one of our own patches/undo clicks, the update came from an
+  // external (AI / other session) actor and raises the unread markers. The
+  // existing 1.5s card pulse (store.flashNodeIds) stays untouched on top.
+  useEffect(() => {
+    const prev = prevSnapRef.current
+    prevSnapRef.current = snap
+    if (!prev || !snap) return
+    if (prev.board.id !== snap.board.id) return
+    const rev = typeof snap.rev === 'number' ? snap.rev : 0
+    if (store.isLocalRev(snap.board.id, rev)) return
+    const changed = changedNodeIds(prev, snap)
+    if (changed.length === 0) return
+    const beforeById = new Map((prev.nodes ?? []).map((node) => [node.id, node]))
+    const afterById = new Map((snap.nodes ?? []).map((node) => [node.id, node]))
+    const sessions = stateRef.current.sessions
+    const ts = Date.now()
+    const changes = changed.map((nodeId) => {
+      const after = afterById.get(nodeId)
+      const before = beforeById.get(nodeId)
+      const owner = after?.owner_session ?? null
+      return {
+        nodeId,
+        title: after?.title || nodeId,
+        actorLabel: owner
+          ? activityActorLabel({ kind: 'session', session_id: owner, name: '' }, sessions)
+          : '外部变更',
+        summary: describeNodeChange(before, after),
+      }
+    })
+    setRecentChanges((current) => recordExternalChanges(current, { boardId: snap.board.id, changes, ts }))
+  }, [snap, store])
+
+  // Persist the ledger so 「上次查看以来」 survives a panel remount / reload.
+  useEffect(() => {
+    saveRecentChanges(recentChanges)
+  }, [recentChanges])
+
+  // Opening a node's drawer counts as looking at it: clear that node's marker.
+  useEffect(() => {
+    if (!drawerNodeId || !activeBoardKey) return
+    setRecentChanges((current) => markNodesRead(current, activeBoardKey, [drawerNodeId]))
+  }, [drawerNodeId, activeBoardKey])
+
+  // Never leave the transient focus filter on when everything became read.
+  useEffect(() => {
+    if (recentFocused && unreadIds.length === 0) setRecentFocused(false)
+  }, [recentFocused, unreadIds.length])
 
   /* ---------------------------- panel API ------------------------------ */
 
@@ -503,6 +601,53 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
     setSearchOpen(false)
     setActivityOpen((open) => !open)
   }, [])
+
+  /* -------- recent changes (Stage B1) + JSON Canvas export (B3) -------- */
+
+  /** Toggle the transient 「聚焦最近变动」 filter (dims everything unread-free). */
+  const focusRecentChanges = useCallback(() => {
+    if (recentFocused) {
+      setRecentFocused(false)
+      return
+    }
+    if (unreadIds.length === 0) return
+    setStatusFilter('all')
+    setRecentFocused(true)
+  }, [recentFocused, unreadIds.length])
+
+  /** 「标记已读」: clear every unread marker of the current board. */
+  const markRecentRead = useCallback(() => {
+    if (!activeBoardKey || unreadIds.length === 0) return
+    setRecentChanges((current) => markBoardRead(current, activeBoardKey))
+    setRecentFocused(false)
+    pushToast('已把当前画板的最近变动标记为已读', 'success')
+  }, [activeBoardKey, unreadIds.length])
+
+  /** Status filters replace the transient recent focus instead of stacking. */
+  const applyStatusFilter = useCallback((next: StatusFilter) => {
+    setRecentFocused(false)
+    setStatusFilter(next)
+  }, [])
+
+  /** Download the board as JSON Canvas 1.0 (⋯ menu row). */
+  const runExportBoard = useCallback(async () => {
+    const snapshot = snapRef.current
+    const workspaceKey = stateRef.current.workspaceKey
+    if (!snapshot || !workspaceKey || exportBusy) return
+    setExportBusy(true)
+    try {
+      const file = await requestBoardExport(workspaceKey, snapshot.board.id, sessionId)
+      const downloaded = downloadJsonCanvas(file)
+      pushToast(
+        downloaded ? `已导出 ${file.filename}` : '已取回导出内容，但当前环境不支持直接下载文件',
+        downloaded ? 'success' : 'warning',
+      )
+    } catch (error) {
+      pushToast(`导出失败：${errorMessage(error)}`, 'error')
+    } finally {
+      setExportBusy(false)
+    }
+  }, [exportBusy, sessionId])
 
   const selectSearchHit = useCallback(
     (hit: SearchHit) => {
@@ -1012,6 +1157,9 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
         searchOpen={searchOpen}
         activityOpen={activityOpen}
         proposalsOpen={Boolean(proposalsOpen)}
+        recentUnread={unreadIds.length}
+        recentFocused={recentFocused}
+        exportBusy={exportBusy}
         onSwitchView={switchView}
         onSetLens={(nextLens) => store.setLens(nextLens)}
         onToggleThumbs={() => store.setShowThumbs(!state.showThumbs)}
@@ -1022,7 +1170,7 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
         onRedo={() => void store.undoRedo('redo')}
         onOpenSearch={openSearch}
         onToggleActivity={toggleActivity}
-        onSetStatusFilter={setStatusFilter}
+        onSetStatusFilter={applyStatusFilter}
         onFocusPhase={(groupId) => phaseFocusRef.current?.(groupId)}
         onSelectBoard={(targetBoardId) => void store.selectBoard(targetBoardId)}
         onCreateBoard={openCreate}
@@ -1033,6 +1181,9 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
         onOpenProposals={(tab) => panelApi.openProposals(tab)}
         onOpenPreview={(previewId) => panelApi.openPreviewReview(previewId)}
         onLocateNode={locateNodeFromTopbar}
+        onFocusRecent={focusRecentChanges}
+        onMarkRecentRead={markRecentRead}
+        onExportBoard={() => void runExportBoard()}
       />
 
       {searchOpen ? (
@@ -1207,6 +1358,8 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
                   phaseFocusRef={phaseFocusRef}
                   focusNodeRef={focusNodeRef}
                   filterMatch={filterMatch}
+                  unreadNodeIds={unreadIdSet}
+                  unreadLabels={unreadLabels}
                 />
               </React.Suspense>
             )}

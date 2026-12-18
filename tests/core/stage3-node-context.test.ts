@@ -130,6 +130,9 @@ describe('Stage 3 node context: buildNodeNeighbors (pure)', () => {
         { path: 'out/b.md', caption: '' },
       ],
       latest_review_verdict: 'pass',
+      owner_session: null,
+      blocker_reason: null,
+      next_action: null,
       condition: 'from.status == "done"',
       label: '完成后',
       edge_type: 'conditional',
@@ -156,6 +159,9 @@ describe('Stage 3 node context: buildNodeNeighbors (pure)', () => {
       title: '下游C',
       kind: 'gate',
       status: 'waiting_review',
+      owner_session: null,
+      gate_mode: 'human',
+      next_action: null,
       condition: null,
       label: '下一步',
       edge_type: 'normal',
@@ -198,7 +204,18 @@ describe('Stage 3 node context: buildNodeNeighbors (pure)', () => {
     expect(self.upstream).toHaveLength(1);
     expect(self.upstream[0]).toMatchObject({ id: 's', label: '自环', condition: 'x', edge_type: 'loop_back' });
     expect(self.downstream).toEqual([
-      { id: 's', title: 'S', kind: 'step', status: 'running', condition: 'x', label: '自环', edge_type: 'loop_back' },
+      {
+        id: 's',
+        title: 'S',
+        kind: 'step',
+        status: 'running',
+        owner_session: null,
+        gate_mode: null,
+        next_action: null,
+        condition: 'x',
+        label: '自环',
+        edge_type: 'loop_back',
+      },
     ]);
   });
 });
@@ -280,6 +297,9 @@ describe('Stage 3 node context: store integration', () => {
         title: '下游C',
         kind: 'gate',
         status: 'waiting_review',
+        owner_session: null,
+        gate_mode: 'human',
+        next_action: null,
         condition: null,
         label: '回退',
         edge_type: 'loop_back',

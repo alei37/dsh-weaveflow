@@ -11,6 +11,37 @@ import type { BoardMeta, GroupLayout, NodeStatus, NodeSummary } from './protocol
 
 export type BriefingStatusCounts = Record<NodeStatus, number>;
 
+/** Sticky note shown to the AI as a human constraint. */
+export interface BriefingNote {
+  id: string;
+  text: string;
+  color?: string | null;
+}
+
+export interface BriefingRule {
+  on: string;
+  notify: string[];
+  enabled?: boolean;
+}
+
+/** Automation configuration summary for the briefing. */
+export interface BriefingAutomation {
+  auto_advance: boolean;
+  rules: BriefingRule[];
+}
+
+/** Child board linked through a `board_link` node. */
+export interface BriefingBoardLink {
+  id: string;
+  title: string;
+  done: number;
+  total: number;
+  blocked?: number;
+  waiting_review?: number;
+  paused?: boolean;
+  missing?: boolean;
+}
+
 export interface BriefingBoardState {
   /** Effective board title (board heading / meta title / id). */
   board_title: string;
@@ -24,6 +55,12 @@ export interface BriefingBoardState {
   groups: GroupLayout[];
   /** Public node summaries in graph order. */
   summaries: NodeSummary[];
+  /** Sticky notes (human constraints) in layout order. */
+  notes?: BriefingNote[];
+  /** Auto-advance + rule summary so AI knows what happens without it. */
+  automation?: BriefingAutomation;
+  /** Child boards, only entries that need attention are rendered. */
+  board_links?: BriefingBoardLink[];
 }
 
 export interface BriefingActiveBoard {
@@ -181,6 +218,69 @@ function renderActiveBoard(meta: BoardMeta, state: BriefingBoardState): string[]
     }
     if (ready.length > MAX_SECTION_ITEMS) lines.push(`- …等 ${ready.length} 个就绪节点`);
   }
+  lines.push('');
+  lines.push(...renderStickyNotes(state.notes));
+  lines.push(...renderAutomation(state.automation));
+  lines.push(...renderBoardLinks(state.board_links));
+  return lines;
+}
+
+const MAX_NOTES = 5;
+const MAX_RULES = 5;
+const MAX_LINKS = 5;
+
+function renderStickyNotes(notes: BriefingNote[] | undefined): string[] {
+  if (!Array.isArray(notes) || notes.length === 0) return [];
+  const lines: string[] = ['## 画布便签（人类约束）', ''];
+  for (const note of notes.slice(0, MAX_NOTES)) {
+    const text = briefingText(note.text, 160);
+    if (text === '') continue;
+    lines.push(`- [${briefingText(note.id, 40)}] ${text}`);
+  }
+  if (notes.length > MAX_NOTES) lines.push(`- …等 ${notes.length} 条便签`);
+  lines.push('');
+  return lines;
+}
+
+function renderAutomation(automation: BriefingAutomation | undefined): string[] {
+  if (!automation) return [];
+  const rules = Array.isArray(automation.rules) ? automation.rules : [];
+  const active = rules.filter((rule) => rule.enabled !== false);
+  const lines: string[] = [
+    '## 自动流转',
+    '',
+    `- 自动推进：${automation.auto_advance ? '开启' : '关闭'} · 生效规则：${active.length} 条`,
+  ];
+  for (const rule of active.slice(0, MAX_RULES)) {
+    const on = briefingText(rule.on, 80);
+    if (on === '') continue;
+    const notify = (rule.notify ?? []).map((item) => briefingText(item, 60)).filter(Boolean).join('、');
+    lines.push(`- ${on} → 通知：${notify || '（未指定会话）'}`);
+  }
+  if (active.length > MAX_RULES) lines.push(`- …等 ${active.length} 条规则`);
+  lines.push('');
+  return lines;
+}
+
+function renderBoardLinks(links: BriefingBoardLink[] | undefined): string[] {
+  if (!Array.isArray(links)) return [];
+  const attention = links.filter(
+    (link) => link.missing === true || (link.blocked ?? 0) > 0 || (link.waiting_review ?? 0) > 0,
+  );
+  if (attention.length === 0) return [];
+  const lines: string[] = ['## 子画板联动', ''];
+  for (const link of attention.slice(0, MAX_LINKS)) {
+    const parts = [
+      `- 「${briefingText(link.title || link.id, 80)}」（${briefingText(link.id, 60)}）`,
+      `进度：${link.done}/${link.total}`,
+    ];
+    if (link.missing === true) parts.push('目标画板缺失');
+    if ((link.blocked ?? 0) > 0) parts.push(`${link.blocked} 个阻塞`);
+    if ((link.waiting_review ?? 0) > 0) parts.push(`${link.waiting_review} 个待审批`);
+    if (link.paused === true) parts.push('已暂停');
+    lines.push(parts.join(' · '));
+  }
+  if (attention.length > MAX_LINKS) lines.push(`- …等 ${attention.length} 个子画板`);
   lines.push('');
   return lines;
 }

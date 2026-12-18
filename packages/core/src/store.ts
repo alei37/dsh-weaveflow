@@ -157,10 +157,12 @@ import {
 } from './permissions';
 import {
   renderWorkspaceBriefing,
+  type BriefingBoardLink,
   type BriefingOtherBoard,
   type BriefingStatusCounts,
   type WorkspaceBriefingInput,
 } from './briefing';
+import { buildProposalDecisionNotification } from './proposal-notify';
 import { TicketStore, splitOpsByTicket } from './tickets';
 import { computeAutoLayout, fallbackGridLayout } from './layout';
 import { computeBoardLayout } from './arrange';
@@ -767,6 +769,32 @@ export class WorkspaceStore {
           failed: 0,
         };
         for (const node of summaries) counts[node.status] += 1;
+        const notes = (state.layout.notes ?? []).map((note) => ({
+          id: note.id,
+          text: String(note.text ?? '').replace(/\s+/g, ' ').trim().slice(0, 240),
+          color: note.color ?? null,
+        }));
+        const automationRules = (state.graph.automation?.rules ?? []).map((rule) => ({
+          on: String(rule.on ?? ''),
+          notify: Array.isArray(rule.notify) ? rule.notify.map((item) => String(item)) : [],
+          enabled: rule.enabled !== false,
+        }));
+        let linkSummaries: BriefingBoardLink[] = [];
+        try {
+          const links = await this.buildBoardLinks(state);
+          linkSummaries = Object.values(links).map((link) => ({
+            id: link.board_id,
+            title: link.title,
+            done: link.done,
+            total: link.total,
+            blocked: link.blocked ?? 0,
+            waiting_review: link.waiting_review ?? 0,
+            paused: link.paused,
+            missing: link.missing,
+          }));
+        } catch (error) {
+          this.log.warn?.('[weaveflow] 简报读取子画板失败', error);
+        }
         activeBoard = {
           meta,
           state: {
@@ -778,6 +806,12 @@ export class WorkspaceStore {
             pending_proposals: state.proposals.filter((proposal) => proposal.status === 'pending').length,
             groups: state.layout.groups ?? [],
             summaries,
+            notes,
+            automation: {
+              auto_advance: state.graph.automation?.auto_advance !== false,
+              rules: automationRules,
+            },
+            board_links: linkSummaries,
           },
         };
       }
@@ -1589,6 +1623,12 @@ export class WorkspaceStore {
       op_count: proposal.ops?.length ?? 0,
       summary: summaries.join('；') + more,
       ops: clone(proposal.ops ?? []),
+      ...(proposal.decision ? { decision: proposal.decision } : {}),
+      ...(proposal.decided_at ? { decided_at: proposal.decided_at } : {}),
+      ...(proposal.decided_by ? { decided_by: proposal.decided_by } : {}),
+      ...(proposal.decision_reason ? { decision_reason: proposal.decision_reason } : {}),
+      ...(typeof proposal.applied_rev === 'number' ? { applied_rev: proposal.applied_rev } : {}),
+      ...(proposal.error ? { error: proposal.error } : {}),
     };
   }
 
@@ -3152,14 +3192,28 @@ export class WorkspaceStore {
       if (links[targetId]) continue;
       const meta = index.boards.find((board) => board.id === targetId);
       if (!meta) {
-        links[targetId] = { board_id: targetId, title: targetId, done: 0, total: 0, paused: false, missing: true };
+        links[targetId] = {
+          board_id: targetId,
+          title: targetId,
+          done: 0,
+          total: 0,
+          paused: false,
+          missing: true,
+          blocked: 0,
+          waiting_review: 0,
+        };
         continue;
       }
       try {
         const target = await this.ensureBoardState(meta);
         let done = 0;
+        let blocked = 0;
+        let waitingReview = 0;
         for (const node of target.graph.nodes) {
-          if (nodeStatusOf(target.nodes.get(node.id)) === 'done') done += 1;
+          const status = nodeStatusOf(target.nodes.get(node.id));
+          if (status === 'done') done += 1;
+          else if (status === 'blocked') blocked += 1;
+          else if (status === 'waiting_review') waitingReview += 1;
         }
         links[targetId] = {
           board_id: targetId,
@@ -3168,9 +3222,20 @@ export class WorkspaceStore {
           total: target.graph.nodes.length,
           paused: target.graph.paused === true,
           missing: false,
+          blocked,
+          waiting_review: waitingReview,
         };
       } catch {
-        links[targetId] = { board_id: targetId, title: meta.title, done: 0, total: 0, paused: false, missing: true };
+        links[targetId] = {
+          board_id: targetId,
+          title: meta.title,
+          done: 0,
+          total: 0,
+          paused: false,
+          missing: true,
+          blocked: 0,
+          waiting_review: 0,
+        };
       }
     }
     return links;
@@ -3863,7 +3928,13 @@ export class WorkspaceStore {
     return { capabilities: list, scope: '*' };
   }
 
-  async decideProposal(boardId: string | undefined, proposalId: string, decision: 'once' | 'grant' | 'reject', actor: PatchActor): Promise<ProposalDecisionResult> {
+  async decideProposal(
+    boardId: string | undefined,
+    proposalId: string,
+    decision: 'once' | 'grant' | 'reject',
+    actor: PatchActor,
+    options: { reason?: string } = {},
+  ): Promise<ProposalDecisionResult> {
     return this.enqueue(async () => {
       if (actor.kind !== 'human' && actor.kind !== 'system') {
         return { ok: false, error: errorObject('FORBIDDEN', '只有人类可以审批提议') };
@@ -3880,13 +3951,24 @@ export class WorkspaceStore {
       if (proposal.status !== 'pending') {
         return { ok: false, error: errorObject('PROPOSAL_NOT_PENDING', `提议已处理（${proposal.status}）`) };
       }
+      const reason = typeof options.reason === 'string' ? options.reason.trim().slice(0, 500) : '';
       if (decision === 'reject') {
         proposal.status = 'rejected';
         proposal.decision = 'reject';
         proposal.decided_at = this.nowIso();
         proposal.decided_by = actor.name || 'human';
+        if (reason !== '') proposal.decision_reason = reason;
         await this.saveProposalList(state);
         this.emit(state.meta.id, 'proposal');
+        const text = buildProposalDecisionNotification({
+          boardTitle: state.boardTitle || state.meta.title || state.meta.id,
+          boardId: state.meta.id,
+          proposalId: proposal.id,
+          decision: 'reject',
+          status: 'rejected',
+          reason,
+        });
+        if (text) await this.notify(proposal.session_id, text);
         return { ok: true, proposal: this.proposalSummary(proposal, state), applied: false };
       }
       // Apply the proposal with full human rights.
@@ -3921,6 +4003,16 @@ export class WorkspaceStore {
       }
       await this.saveProposalList(state);
       this.emit(state.meta.id, 'proposal');
+      const text = buildProposalDecisionNotification({
+        boardTitle: state.boardTitle || state.meta.title || state.meta.id,
+        boardId: state.meta.id,
+        proposalId: proposal.id,
+        decision,
+        status: 'approved',
+        appliedRev: result.rev,
+        granted,
+      });
+      if (text) await this.notify(proposal.session_id, text);
       return { ok: true, proposal: this.proposalSummary(proposal, state), applied: true, rev: result.rev, granted };
     });
   }

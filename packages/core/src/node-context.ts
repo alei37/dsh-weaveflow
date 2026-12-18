@@ -27,6 +27,10 @@ export interface NodeUpstreamNeighbor extends NodeNeighborEdgeInfo {
   summary: string;
   outputs: { path: string; caption: string }[];
   latest_review_verdict: 'pass' | 'fail' | 'info' | null;
+  /** Handoff fields, so a downstream agent sees why its predecessor stalled. */
+  owner_session: string | null;
+  blocker_reason: string | null;
+  next_action: string | null;
 }
 
 export interface NodeDownstreamNeighbor extends NodeNeighborEdgeInfo {
@@ -34,6 +38,10 @@ export interface NodeDownstreamNeighbor extends NodeNeighborEdgeInfo {
   title: string;
   kind: NodeKind;
   status: NodeStatus;
+  /** Who owns the follower, whether it is a gate, and what it waits for. */
+  owner_session: string | null;
+  gate_mode: string | null;
+  next_action: string | null;
 }
 
 export interface NodeNeighbors {
@@ -95,6 +103,9 @@ export function buildNodeNeighbors(snapshot: BoardSnapshot, nodeId: string): Nod
           caption: typeof output.caption === 'string' ? output.caption : '',
         })),
         latest_review_verdict: reviewVerdict(source),
+        owner_session: typeof source.owner_session === 'string' ? source.owner_session : null,
+        blocker_reason: typeof source.blocker_reason === 'string' ? source.blocker_reason : null,
+        next_action: typeof source.next_action === 'string' ? source.next_action : null,
         ...info,
       });
     }
@@ -106,6 +117,9 @@ export function buildNodeNeighbors(snapshot: BoardSnapshot, nodeId: string): Nod
         title: target.title,
         kind: target.kind,
         status: target.status,
+        owner_session: typeof target.owner_session === 'string' ? target.owner_session : null,
+        gate_mode: typeof target.gate_mode === 'string' ? target.gate_mode : null,
+        next_action: typeof target.next_action === 'string' ? target.next_action : null,
         ...info,
       });
     }

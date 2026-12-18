@@ -102,6 +102,10 @@ export interface CardNodeData extends Record<string, unknown> {
   alertCount: number
   /** One-line blocker / review reason shown at the bottom for blocked/failed/waiting_review. */
   reason: NodeReason | null
+  /** Unread external/AI change marker (Stage B1), hidden at far-zoom LOD. */
+  unread: boolean
+  /** Tooltip text for the unread marker, e.g. `AI · 2 分钟前 · 状态改为 进行中`. */
+  unreadTitle?: string
   actions: FlowActions
 }
 
@@ -180,6 +184,10 @@ export interface BuildFlowOptions {
   filter?: { active: boolean; nodeIds: ReadonlySet<string>; edgeIds: ReadonlySet<string> } | null
   /** Upstream/downstream closure of the single selected node (focus mode). */
   dependency?: DependencyChain | null
+  /** Nodes with unread external/AI changes since the last look (Stage B1). */
+  unreadNodeIds?: ReadonlySet<string>
+  /** Tooltip text per unread node id (see `formatRecentChange`). */
+  unreadLabels?: Readonly<Record<string, string>>
 }
 
 export interface FlowElements {
@@ -290,6 +298,8 @@ export function buildFlowElements(snapshot: BoardSnapshot, options: BuildFlowOpt
   const runningSessionIds = options.runningSessionIds
   const filter = options.filter ?? null
   const dependency = options.dependency ?? null
+  const unreadNodeIds = options.unreadNodeIds
+  const unreadLabels = options.unreadLabels
 
   const nodes: Node[] = []
 
@@ -347,6 +357,7 @@ export function buildFlowElements(snapshot: BoardSnapshot, options: BuildFlowOpt
     rectByNodeId.set(g.id, { x: absX, y: absY, width, height })
     const running = isNodeActiveRunning(s, runningSessionIds)
     const reason = nodeReason(s as NodeSummary & { blocker_reason?: string | null; next_action?: string | null })
+    const unread = Boolean(unreadNodeIds?.has(g.id))
     const data: CardNodeData = {
       kind: 'card',
       nodeId: g.id,
@@ -362,11 +373,14 @@ export function buildFlowElements(snapshot: BoardSnapshot, options: BuildFlowOpt
       running,
       alertCount: alertCountByNode.get(g.id) ?? 0,
       reason,
+      unread,
+      unreadTitle: unread ? unreadLabels?.[g.id] : undefined,
       actions,
     }
     const rfId = cardRfId(g.id)
     const cardClasses = ['cc-rf-card-node', `cc-node-kind-${s.kind || 'step'}`]
     if (pulseIds?.has(g.id)) cardClasses.push('cc-node-pulse')
+    if (unread) cardClasses.push('cc-node-unread')
     if (filter?.active && !filter.nodeIds.has(g.id)) cardClasses.push('cc-node-dimmed')
     if (running) cardClasses.push('cc-node-running')
     if (dependency) {

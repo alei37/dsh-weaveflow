@@ -132,6 +132,10 @@ export interface CanvasBoardProps {
   focusNodeRef?: React.MutableRefObject<CanvasFocusHandler | null>
   /** Active status/alert filter (dim non-matching cards and edges). */
   filterMatch?: FilterMatch | null
+  /** Nodes with unread external/AI changes since the last look (Stage B1). */
+  unreadNodeIds?: ReadonlySet<string>
+  /** Tooltip text per unread node id (from `formatRecentChange`). */
+  unreadLabels?: Readonly<Record<string, string>>
 }
 
 export interface CanvasFocusTarget {
@@ -408,7 +412,20 @@ function FloatingDock({
 
 /* ------------------------------- FlowInner ------------------------------- */
 
-function FlowInner({ store, state, panel, ghostPreview, proposalPreview, snapshot, overlayOpen, phaseFocusRef, focusNodeRef, filterMatch }: FlowInnerProps) {
+function FlowInner({
+  store,
+  state,
+  panel,
+  ghostPreview,
+  proposalPreview,
+  snapshot,
+  overlayOpen,
+  phaseFocusRef,
+  focusNodeRef,
+  filterMatch,
+  unreadNodeIds,
+  unreadLabels,
+}: FlowInnerProps) {
   const rf = useReactFlow()
   const theme = useThemeMode()
   const palette = CANVAS_THEME[theme]
@@ -676,8 +693,21 @@ function FlowInner({ store, state, panel, ghostPreview, proposalPreview, snapsho
           ? { active: filterMatch.active, nodeIds: filterMatch.nodeIds, edgeIds: filterMatch.edgeIds }
           : null,
         dependency,
+        unreadNodeIds,
+        unreadLabels,
       }),
-    [syncSnap, state.showThumbs, state.lens, actions, runningSessionIds, pulseIds, filterMatch, dependency],
+    [
+      syncSnap,
+      state.showThumbs,
+      state.lens,
+      actions,
+      runningSessionIds,
+      pulseIds,
+      filterMatch,
+      dependency,
+      unreadNodeIds,
+      unreadLabels,
+    ],
   )
   const proposalGhostSource = useMemo(
     () => (proposalPreview && proposalPreviewHasGhosts(proposalPreview) ? proposalPreview.preview : null),

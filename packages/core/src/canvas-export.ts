@@ -251,3 +251,21 @@ export function jsonCanvasDocument(input: JsonCanvasInput): JsonCanvasDocument {
 export function toJsonCanvas(input: JsonCanvasInput): string {
   return `${JSON.stringify(jsonCanvasDocument(input), null, 2)}\n`;
 }
+
+/**
+ * Safe download filename for a board export: `<title>-<boardId>.canvas` with
+ * filesystem/path characters stripped, falling back to the board id. Kept
+ * ASCII-only so the `Content-Disposition` header never needs encoding.
+ */
+export function jsonCanvasFilename(title: string | null | undefined, boardId: string): string {
+  const id = String(boardId ?? '')
+    .replace(/[^A-Za-z0-9_-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 60) || 'board';
+  const slug = String(title ?? '')
+    .replace(/[^A-Za-z0-9_-]+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 60);
+  return `${slug ? `${slug}-` : ''}${id}.canvas`;
+}

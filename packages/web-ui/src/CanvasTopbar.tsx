@@ -30,6 +30,7 @@ import {
   progressBreakdown,
   progressPercent,
   progressText,
+  recentChangeMenu,
   statusFilterLabel,
 } from './topbar-model'
 import { Spinner } from './ui'
@@ -44,6 +45,7 @@ import {
   IconCanvas,
   IconCheck,
   IconChevronDown,
+  IconExternal,
   IconEye,
   IconEyeOff,
   IconFilter,
@@ -92,6 +94,12 @@ export interface CanvasTopbarProps {
   searchOpen: boolean
   activityOpen: boolean
   proposalsOpen: boolean
+  /** Nodes changed externally/AI since the last look (Stage B1). */
+  recentUnread?: number
+  /** Whether the transient 「聚焦最近变动」 filter is applied. */
+  recentFocused?: boolean
+  /** True while a JSON Canvas export request is in flight. */
+  exportBusy?: boolean
 
   onSwitchView: (mode: 'canvas' | 'list') => void
   onSetLens: (lens: Lens) => void
@@ -114,6 +122,60 @@ export interface CanvasTopbarProps {
   onOpenProposals: (tab?: ProposalsTab) => void
   onOpenPreview: (previewId: string) => void
   onLocateNode: (nodeId: string) => void
+  /** 「聚焦最近变动」: dim everything except unread nodes. */
+  onFocusRecent?: () => void
+  /** 「标记已读」: clear every unread marker of the board. */
+  onMarkRecentRead?: () => void
+  /** 「导出 JSON Canvas (.canvas)」. */
+  onExportBoard?: () => void
+}
+
+/**
+ * 「最近变动」 section of the ⋯ menu. Exported for SSR tests: it holds the
+ * unread count, the focus toggle and 「标记已读」 without any panel state.
+ */
+export function RecentChangesMenu(props: {
+  unread: number
+  focused: boolean
+  onFocus: () => void
+  onMarkRead: () => void
+}) {
+  const menu = recentChangeMenu({ unreadCount: props.unread, focused: props.focused })
+  return (
+    <div className="cc-menu-section" role="group" aria-label="最近变动">
+      <div className="cc-menu-heading">
+        <span>最近变动</span>
+        <span className="cc-menu-heading-hint">{menu.hint}</span>
+      </div>
+      <div className="cc-menu-recent">
+        {menu.rows.map((row) => (
+          <button
+            key={row.id}
+            type="button"
+            role="menuitem"
+            className={cn(
+              'cc-context-item cc-menu-recent-item',
+              row.id === 'focus' && row.pressed && 'cc-menu-recent-on',
+            )}
+            aria-pressed={row.id === 'focus' ? row.pressed : undefined}
+            disabled={row.disabled}
+            title={row.title}
+            data-recent-action={row.id}
+            data-recent-count={row.count}
+            onClick={() => {
+              if (row.disabled) return
+              if (row.id === 'focus') props.onFocus()
+              else props.onMarkRead()
+            }}
+          >
+            {row.id === 'focus' ? <IconBell size={15} /> : <IconCheck size={15} />}
+            {row.label}
+            <span className="cc-menu-recent-count">{row.count}</span>
+          </button>
+        ))}
+      </div>
+    </div>
+  )
 }
 
 export function CanvasTopbar(props: CanvasTopbarProps) {
@@ -138,6 +200,9 @@ export function CanvasTopbar(props: CanvasTopbarProps) {
     searchOpen,
     activityOpen,
     proposalsOpen,
+    recentUnread = 0,
+    recentFocused = false,
+    exportBusy = false,
   } = props
 
   const [boardMenuOpen, setBoardMenuOpen] = useState(false)
@@ -220,7 +285,7 @@ export function CanvasTopbar(props: CanvasTopbarProps) {
       ? `完成 ${done}/${total}`
       : ''
   const conn = connectionMeta(connection)
-  const indicators = moreMenuIndicators(statusFilter, attention.total)
+  const indicators = moreMenuIndicators(statusFilter, attention.total, { recentFocused })
   const primaryNode = attention.issues[0] ?? attention.gates[0] ?? null
   const frontierTargetId = snap ? frontierFocusTarget(snap) : null
   const activeFilterLabel = statusFilterLabel(statusFilter)
@@ -643,6 +708,19 @@ export function CanvasTopbar(props: CanvasTopbarProps) {
             </div>
           </div>
 
+          <RecentChangesMenu
+            unread={recentUnread}
+            focused={recentFocused}
+            onFocus={() => {
+              setMoreOpen(false)
+              props.onFocusRecent?.()
+            }}
+            onMarkRead={() => {
+              setMoreOpen(false)
+              props.onMarkRecentRead?.()
+            }}
+          />
+
           <div className="cc-menu-section" role="group" aria-label="阶段快速跳转">
             <div className="cc-menu-heading">阶段快速跳转</div>
             {phases.length === 0 ? (
@@ -720,6 +798,25 @@ export function CanvasTopbar(props: CanvasTopbarProps) {
             >
               <IconRefresh size={15} />
               刷新画板与工作区
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              className="cc-context-item"
+              disabled={!snap || exportBusy}
+              title={
+                exportBusy
+                  ? '正在导出…'
+                  : '把当前画板导出为 JSON Canvas 1.0 文件（Obsidian 等工具可直接打开）'
+              }
+              data-menu-action="export-jsoncanvas"
+              onClick={() => {
+                setMoreOpen(false)
+                props.onExportBoard?.()
+              }}
+            >
+              <IconExternal size={15} />
+              导出 JSON Canvas (.canvas)
             </button>
             {snap ? (
               <button

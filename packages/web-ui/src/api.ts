@@ -24,6 +24,7 @@ import {
   type RolesConfig,
   type SessionInfo,
 } from '@dsh-weaveflow/core/protocol'
+import { exportFilenameFromDisposition, fallbackExportFilename } from './export-actions'
 
 export class ApiError extends Error {
   readonly code: string
@@ -200,6 +201,72 @@ export function getBoard(workspace: string, board: string, sessionId?: string): 
   return request<BoardResponse>('/board', { params: { workspace, board, sessionId } })
 }
 
+/**
+ * URL of the read-only JSON Canvas export endpoint. Exposed for tests and
+ * error reporting; the browser panel uses {@link exportBoard}.
+ */
+export function exportBoardUrl(workspace: string, board: string, sessionId?: string): string {
+  return buildUrl('/board/export', { format: 'jsoncanvas', workspace, board, sessionId })
+}
+
+/**
+ * Download the board as a JSON Canvas 1.0 document.
+ *
+ * The endpoint answers with `application/json` + `content-disposition`, not
+ * the usual `{ ok, ... }` envelope, so this bypasses {@link request}: it keeps
+ * the raw body and the server-chosen filename (falling back to
+ * `<board>.canvas`).
+ */
+export async function exportBoard(
+  workspace: string,
+  board: string,
+  sessionId?: string,
+): Promise<{ filename: string; text: string }> {
+  const url = exportBoardUrl(workspace, board, sessionId)
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : undefined
+  const timer = controller ? setTimeout(() => controller.abort(), 30_000) : undefined
+  let response: Response
+  try {
+    response = await fetch(url, {
+      method: 'GET',
+      credentials: 'same-origin',
+      cache: 'no-store',
+      headers: { Accept: 'application/json' },
+      signal: controller?.signal,
+    })
+  } catch (error) {
+    if (timer) clearTimeout(timer)
+    const aborted = error && typeof error === 'object' && (error as { name?: string }).name === 'AbortError'
+    throw new ApiError({
+      code: aborted ? 'TIMEOUT' : 'NETWORK',
+      message: aborted ? '导出响应超时，请稍后重试' : '无法连接画布服务（请确认 DSH 服务仍在运行）',
+    })
+  }
+  if (timer) clearTimeout(timer)
+  if (!response.ok) {
+    let code = `HTTP_${response.status}`
+    let message = `导出失败（HTTP ${response.status}）`
+    try {
+      const body = await response.text()
+      const data = body ? JSON.parse(body) : null
+      const err = data && typeof data === 'object' ? data.error : null
+      if (err && typeof err === 'object') {
+        code = typeof err.code === 'string' ? err.code : code
+        message = typeof err.message === 'string' ? err.message : message
+      }
+    } catch {
+      /* keep the generic HTTP message */
+    }
+    throw new ApiError({ code, message }, response.status)
+  }
+  const text = await response.text()
+  const filename = exportFilenameFromDisposition(
+    response.headers?.get?.('content-disposition') ?? null,
+    fallbackExportFilename(board),
+  )
+  return { filename, text }
+}
+
 export function getNode(workspace: string, board: string, node: string, sessionId?: string): Promise<NodeResponse> {
   return request<NodeResponse>('/node', { params: { workspace, board, node, sessionId } })
 }
@@ -266,10 +333,19 @@ export function postProposalDecide(
   proposal_id: string,
   decision: 'once' | 'grant' | 'reject',
   session_id?: string,
+  reason?: string,
 ): Promise<{ ok: boolean; result: ProposalDecisionResult }> {
+  const trimmedReason = typeof reason === 'string' ? reason.trim() : ''
   return request('/proposal/decide', {
     method: 'POST',
-    body: { workspace, board_id, proposal_id, decision, ...(session_id ? { session_id } : {}) },
+    body: {
+      workspace,
+      board_id,
+      proposal_id,
+      decision,
+      ...(session_id ? { session_id } : {}),
+      ...(trimmedReason ? { reason: trimmedReason } : {}),
+    },
   })
 }
 

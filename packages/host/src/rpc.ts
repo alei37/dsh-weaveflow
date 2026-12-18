@@ -2,7 +2,7 @@
  * rpc.ts — Host HTTP API under `API_PREFIX` (`/api/plugins/dsh-weaveflow`).
  *
  * One prefix route (`auth: 'required'`) handles:
- *   GET  /context /board /node /files /sessions /activity /acl /asset /asset/svg /events(SSE)
+ *   GET  /context /board /board/export /node /files /sessions /activity /acl /asset /asset/svg /events(SSE)
  *   POST /patch /board /undo /proposal/decide /preview/decide /note
  *        /assign /ticket/revoke /alert /acl /asset/svg
  *
@@ -42,6 +42,7 @@ import {
   type AclConfig,
   type AssignResult,
   type BoardCreateRequest,
+  type BoardGraph,
   type BoardSnapshot,
   type CanvasError,
   type CanvasEvent,
@@ -53,6 +54,8 @@ import {
   type ReferenceSpec,
   type SessionInfo,
   type Ticket,
+  jsonCanvasFilename,
+  toJsonCanvas,
 } from '@dsh-weaveflow/core';
 
 import {
@@ -311,6 +314,12 @@ async function resolveRuntimeQuery(
   if (workspace) return registry.resolveWorkspace(workspace, sessionId ? { sessionId } : {});
   if (sessionId) return (await registry.resolveSession(sessionId)).runtime;
   throw new HttpError(400, 'MISSING_WORKSPACE', '缺少 workspace 或 sessionId 参数');
+}
+
+async function resolveRuntimeForUrl(registry: WorkspaceRegistry, url: URL): Promise<WorkspaceRuntime> {
+  const workspace = getParam(url, 'workspace');
+  const sessionId = getParam(url, 'sessionId');
+  return resolveRuntimeQuery(registry, workspace, sessionId);
 }
 
 async function resolveRuntimeForBody(
@@ -980,6 +989,37 @@ async function handlePatchPost(deps: RpcDeps, body: Record<string, any>, url: UR
   });
 }
 
+/**
+ * Read-only board export (`GET /board/export?format=jsoncanvas`): serializes the
+ * board as a JSON Canvas 1.0 document for Obsidian & friends. Only `read` is
+ * required, so any session (and the browser panel) may download it.
+ */
+async function handleBoardExportGet(deps: RpcDeps, url: URL, res: any): Promise<void> {
+  const sessionId = getParam(url, 'sessionId');
+  const runtime = await resolveRuntimeForUrl(deps.registry, url);
+  const format = (getParam(url, 'format') || 'jsoncanvas').toLowerCase();
+  if (format !== 'jsoncanvas' && format !== 'canvas') {
+    throw new HttpError(400, 'INVALID_FORMAT', 'format 必须是 jsoncanvas');
+  }
+  const boardIdInput = getParam(url, 'board') || getParam(url, 'board_id');
+  const resolved = await runtime.store.resolveBoardId(boardIdInput);
+  const boardId = resolved ?? boardIdInput;
+  const snapshot = await runtime.store.getSnapshot(boardId, actorHuman(sessionId || undefined));
+  const body = toJsonCanvas({
+    graph: snapshot.graph as BoardGraph,
+    layout: snapshot.layout,
+    nodes: snapshot.nodes ?? [],
+  });
+  const filename = jsonCanvasFilename(snapshot.board?.title, snapshot.board?.id ?? boardId ?? 'board');
+  res.writeHead(200, {
+    'content-type': 'application/json; charset=utf-8',
+    'content-disposition': `attachment; filename="${filename}"`,
+    'cache-control': 'no-store',
+    'x-content-type-options': 'nosniff',
+  });
+  res.end(body);
+}
+
 async function handleBoardPost(deps: RpcDeps, body: Record<string, any>, url: URL, res: any): Promise<void> {
   const sessionId = pickSessionId(body) || getParam(url, 'sessionId');
   const runtime = await resolveRuntimeForBody(deps.registry, body, url);
@@ -1077,11 +1117,13 @@ async function handleProposalDecidePost(
     throw new HttpError(400, 'INVALID_DECISION', 'decision 必须是 once / grant / reject');
   }
   const resolved = (await runtime.store.resolveBoardId(boardId)) ?? boardId;
+  const reason = typeof body.reason === 'string' ? body.reason : undefined;
   const result = await runtime.store.decideProposal(
     resolved,
     proposalId,
     decision,
     actorHuman(sessionId || undefined),
+    reason === undefined ? {} : { reason },
   );
   sendJson(res, 200, {
     ok: result.ok !== false,
@@ -1529,6 +1571,8 @@ export function createCanvasHttpHandler(
             return await handleContext(deps, url, res);
           case '/board':
             return await handleBoardGet(deps, url, res);
+          case '/board/export':
+            return await handleBoardExportGet(deps, url, res);
           case '/node':
             return await handleNodeGet(deps, url, res);
           case '/files':

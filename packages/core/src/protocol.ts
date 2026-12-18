@@ -229,6 +229,10 @@ export interface BoardLinkInfo {
   total: number;
   paused: boolean;
   missing: boolean;
+  /** Child-board nodes currently blocked (surfaced in briefing / cards). */
+  blocked?: number;
+  /** Child-board nodes waiting for review/approval. */
+  waiting_review?: number;
 }
 
 export interface NoteEntry {
@@ -354,6 +358,8 @@ export interface Proposal {
   decided_at?: string;
   decided_by?: string;
   decision?: 'once' | 'grant' | 'reject';
+  /** Human's reason when the proposal was rejected (optional). */
+  decision_reason?: string;
   applied_rev?: number;
   error?: string;
 }
@@ -371,6 +377,13 @@ export interface ProposalSummary {
   summary: string;
   /** Structured operations of the proposal (for the change list and preview). */
   ops?: CanvasOp[];
+  /** Decision echo (Stage A.3): what happened after the human acted. */
+  decision?: Proposal['decision'];
+  decided_at?: string;
+  decided_by?: string;
+  decision_reason?: string;
+  applied_rev?: number;
+  error?: string;
 }
 
 export type TicketTarget =
@@ -878,6 +891,8 @@ export interface ProposalDecisionRequest {
   board_id: string;
   proposal_id: string;
   decision: 'once' | 'grant' | 'reject';
+  /** Optional human reason, recorded on `reject` and echoed to the proposer. */
+  reason?: string;
   session_id?: string;
 }
 

@@ -186,6 +186,8 @@ export async function suggestLayout(graph: BoardGraph, layout?: LayoutData): Pro
 ### `canvas-export.ts`
 ```ts
 export function toJsonCanvas(input: { graph: BoardGraph; layout: LayoutData; nodes: NodeSummary[] }): string;
+/** ASCII `<slug>-<boardId>.canvas` download name (sanitised, falls back to `board.canvas`). */
+export function jsonCanvasFilename(title: string, boardId: string): string;
 ```
 
 ### `references.ts` (implemented by Lead in store.ts; exported)
@@ -213,7 +215,7 @@ export class WorkspaceStore {
   async getNodeDetail(boardId: string, nodeId: string): Promise<NodeDetail>;
   async patch(boardId: string, ops: CanvasOp[], options: PatchOptions): Promise<PatchResult>;
   async propose(boardId: string, input: ProposeRequest, actor: PatchActor): Promise<ProposeResult>;
-  async decideProposal(boardId: string, proposalId: string, decision: 'once' | 'grant' | 'reject', actor: PatchActor): Promise<ProposalDecisionResult>;
+  async decideProposal(boardId: string, proposalId: string, decision: 'once' | 'grant' | 'reject', actor: PatchActor, options?: { reason?: string }): Promise<ProposalDecisionResult>;
   async appendNote(boardId: string, input: NoteAppendRequest, actor: PatchActor): Promise<{ ok: boolean; note?: NoteEntry; error?: CanvasError }>;
   async createBoard(input: BoardCreateRequest, actor: PatchActor): Promise<BoardCreateResult>;
   async updateBoardMeta(boardId: string, patch: { title?: string; pinned?: boolean; archived?: boolean }, actor: PatchActor): Promise<{ ok: boolean; error?: CanvasError }>;
@@ -245,15 +247,37 @@ Stage 2 additions: `NodeFrontmatter.blocker_reason?/next_action?`, `ParsedNode.b
 `BRIEFING_REL = '.dsh-canvas/BRIEFING.md'`. `emit()` schedules a coalesced 250ms debounced briefing refresh
 (caught/logged; `flushWorkspaceBriefing()` cancels the timer and awaits in-flight + queued work).
 
+Stage 7 (AI closed loop, core side): `packages/core/src/proposal-notify.ts` exports
+`buildProposalDecisionNotification(input: ProposalDecisionNotificationInput): string | null` (human decision →
+one-line message to the proposing session; reject text includes the reason or `（未填写原因）`, approve text includes
+`rev N` and the grant note) and `recentProposalDecisions(proposals, limit = 10): RecentProposalDecision[]`
+(newest-first by `created_at`, only `approved | rejected | conflict`, skips `pending | superseded`; fields
+`id/status/decision?/decided_at?/decided_by?/decision_reason?/applied_rev?/session_id/session_title?/reason/summary?`).
+`Proposal` gained `decision_reason?: string`; `ProposalSummary` carries `decision/decided_at/decided_by/decision_reason/
+applied_rev/error`; `ProposalDecisionRequest.reason?: string`. `WorkspaceStore.decideProposal` trims `options.reason`
+to 500 chars, persists it as `decision_reason` (reject), and after persisting notifies `proposal.session_id` on **both**
+reject and approve (via `WorkspaceStoreOptions.notifySession`). `BoardLinkInfo` gained `blocked?: number` /
+`waiting_review?: number` (child-board counts filled by `buildBoardLinks`). `node-context.ts` neighbors now expose
+handoff fields: upstream `owner_session/blocker_reason/next_action`, downstream `owner_session/gate_mode/next_action`
+(all `null` when absent). `briefing.ts` gained `BriefingNote{id,text,color?}`, `BriefingRule{on,notify,enabled?}`,
+`BriefingAutomation{auto_advance,rules}`, `BriefingBoardLink{id,title,done,total,blocked?,waiting_review?,paused?,missing?}`;
+`BriefingBoardState` gained `notes?/automation?/board_links?` and `renderWorkspaceBriefing` renders
+`## 画布便签（人类约束）` (≤5 notes, text 「人类约束」 truncated 160), `## 自动流转`
+(`自动推进：开启 · 生效规则：N 条` + ≤5 enabled rules `on → 通知：…`), `## 子画板联动`
+(only children with `missing` or `blocked/waiting_review > 0`, `进度：done/total · N 个阻塞 · M 个待审批`).
+
 Stage S1 (AI visibility): briefing rendering extracted into pure `packages/core/src/briefing.ts`
 (`renderWorkspaceBriefing(input)`, `WorkspaceBriefingInput`, `BriefingBoardState`, `BriefingActiveBoard`,
 `BriefingOtherBoard`, `BriefingStatusCounts`); store gathers via `collectWorkspaceBriefing` and calls the renderer.
 Section order: `## 当前画板` (含 `阶段进度：label done/total · …` 与未分组统计) → `## 待人工审批` →
-`## 进行中` (running 节点标题/ID、负责会话、摘要截断 80、source、可选 next_action；无则 `（暂无）`，上限 15 + 溢出) →
+`## 画布便签（人类约束）` → `## 自动流转` → `## 进行中` (running 节点标题/ID、负责会话、摘要截断 80、source、可选 next_action；无则 `（暂无）`，上限 15 + 溢出) →
 `## 阻塞与失败节点` → `## 可执行下一步` → `## 其他画板` → `## AI 协作约定`.
 Neighbors: `packages/core/src/node-context.ts` exports `buildNodeNeighbors(snapshot,nodeId)` => `{ upstream, downstream }`;
 upstream/ downstream entry fields plus edge `condition/label/edge_type`; upstream adds `summary/outputs[{path,caption}]/latest_review_verdict`
-(kind review only); one entry per direct edge; missing endpoints skipped; unknown node → empty arrays.
+(kind review only); upstream also carries `owner_session/blocker_reason/next_action`, downstream carries
+`owner_session/gate_mode/next_action` (null when absent) — so an AI reading `node_detail` sees who owns the
+neighbour, why it is stuck and what it plans next without a second read; one entry per direct edge; missing
+endpoints skipped; unknown node → empty arrays.
 Claim: `AclConfig.allow_claim_unassigned?: boolean`; `permissions.ts` exports `claimUnassignedAllowed(acl)` (explicit true
 wins, explicit false denies, else mode==='role_based') and `isValidClaimOp(op, actor, node, query)` (session update_node;
 ready, non-degraded, unassigned, non-frozen node/group; patch non-empty subset of `{owner_session,status,summary,next_action}`;
@@ -285,8 +309,9 @@ Responses: `{ ok: true, ... }` / `{ ok: false, error: { code, message, details? 
   (human): create → `{ ok, board, snapshot }` (snapshot for the new board);
   update_meta `{ board_id, title?, pinned?, archived? }`; delete `{ board_id }`.
 - `POST /undo` `{ workspace, board_id, direction }` → `{ ok, result: UndoRedoResult }`
-- `POST /proposal/decide` `{ workspace, board_id, proposal_id, decision }` →
-  `{ ok, result: ProposalDecisionResult }`
+- `POST /proposal/decide` `{ workspace, board_id, proposal_id, decision, reason? }` →
+  `{ ok, result: ProposalDecisionResult }` (`reason` is stored as `proposal.decision_reason` on reject — trimmed,
+  capped 500 chars — and the proposing session receives a decision message either way).
 - `POST /preview/decide` `{ workspace, board_id, preview_id, decision }` →
   `{ ok, result: PreviewDecisionResult }`
 - `POST /note` `{ workspace, board_id, node_id, text, kind?, verdict?, data? }`
@@ -322,6 +347,10 @@ Responses: `{ ok: true, ... }` / `{ ok: false, error: { code, message, details? 
   outputs mtime via `refreshFromDisk({ paths: [node.source] })`.
 - `GET /files?workspace=` → `{ ok, files: MarkdownFileListing['files'] }`
 - `GET /sessions?workspace=&sessionId=` → `{ ok, sessions: SessionInfo[] }`
+- `GET /board/export?workspace=&board=&format=jsoncanvas&sessionId=` → JSON Canvas 1.0 text
+  (`application/json; charset=utf-8`, `content-disposition: attachment; filename="<jsonCanvasFilename>"`,
+  `cache-control: no-store`, `x-content-type-options: nosniff`). `format` defaults to `jsoncanvas` (`canvas` is an
+  alias); anything else → 400 `INVALID_FORMAT`. Read-only (`read` capability only, never bumps the rev).
 - `GET /activity?workspace=&board=&sessionId=&limit=` → `{ ok, board_id, rev, entries: ActivityEntry[] }`
   (newest-first merge of `ops.jsonl` change summaries and `notes.jsonl` notes;
   limit default 30, clamped 1..100; session actors enriched with `session_title`

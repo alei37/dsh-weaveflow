@@ -28,6 +28,7 @@ import {
 } from './icons'
 import { SafeImage } from './ui'
 import {
+  boardLinkProgressLabel,
   isGateWaitingReview,
   nodeReason,
   nodeNextAction,
@@ -167,6 +168,15 @@ export const CardNode = memo(function CardNode(props: NodeProps) {
       <Handle type="source" position={Position.Bottom} id="bottom" className="cc-port cc-port-bottom" isConnectable={props.isConnectable} />
       <Handle type="source" position={Position.Left} id="left" className="cc-port cc-port-left" isConnectable={props.isConnectable} />
       <span className="cc-card-accent" aria-hidden="true" />
+      {data.unread ? (
+        <span
+          className="cc-card-unread-dot"
+          data-unread="1"
+          role="img"
+          title={data.unreadTitle || '自上次查看以来有外部 / AI 变更（打开详情后自动标记已读）'}
+          aria-label="有未读的外部变更"
+        />
+      ) : null}
 
       <div className="cc-card-inner">
         <div className="cc-card-main">
@@ -225,10 +235,7 @@ export const CardNode = memo(function CardNode(props: NodeProps) {
             >
               {link ? (
                 <>
-                  <span className="cc-board-progress-text">
-                    {link.missing ? '子画板缺失' : `${link.done}/${link.total} 完成`}
-                    {link.paused ? ' · 已暂停' : ''}
-                  </span>
+                  <span className="cc-board-progress-text">{boardLinkProgressLabel(link)}</span>
                   <span className="cc-board-progress-track" aria-hidden="true">
                     <span
                       className="cc-board-progress-bar"

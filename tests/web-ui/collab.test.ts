@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type {
   Alert,
+  BoardLinkInfo,
   BoardSnapshot,
   GraphEdge,
   NodeSummary,
@@ -13,6 +14,7 @@ import {
   activityNodeTarget,
   applyInstructionPreset,
   ASSIGN_PRESETS,
+  boardLinkProgressLabel,
   boardProgress,
   changedNodeIds,
   DEFAULT_ASSIGN_INSTRUCTION,
@@ -742,5 +744,36 @@ describe('getActivity', () => {
     } finally {
       globalThis.fetch = originalFetch
     }
+  })
+})
+
+/* ------------------------------------------------------------------ */
+/* Sub-board progress labels                                           */
+/* ------------------------------------------------------------------ */
+
+describe('boardLinkProgressLabel', () => {
+  const link = (over: Partial<BoardLinkInfo> = {}): BoardLinkInfo => ({
+    board_id: 'child-1',
+    title: '子画板',
+    done: 3,
+    total: 8,
+    paused: false,
+    missing: false,
+    ...over,
+  })
+
+  it('shows progress plus the optional blocked / waiting-review counts', () => {
+    expect(boardLinkProgressLabel(link())).toBe('3/8 完成')
+    expect(boardLinkProgressLabel(link({ blocked: 1 }))).toBe('3/8 完成 · 阻塞 1')
+    expect(boardLinkProgressLabel(link({ blocked: 1, waiting_review: 2 }))).toBe('3/8 完成 · 阻塞 1 · 待审 2')
+    expect(boardLinkProgressLabel(link({ paused: true, waiting_review: 2 }))).toBe('3/8 完成 · 待审 2 · 已暂停')
+    // Zero / absent counters stay quiet.
+    expect(boardLinkProgressLabel(link({ blocked: 0, waiting_review: 0 }))).toBe('3/8 完成')
+  })
+
+  it('prefers the missing notice and copes with no link info', () => {
+    expect(boardLinkProgressLabel(link({ missing: true, blocked: 4 }))).toBe('子画板缺失')
+    expect(boardLinkProgressLabel(null)).toBe('')
+    expect(boardLinkProgressLabel(undefined)).toBe('')
   })
 })

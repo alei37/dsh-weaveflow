@@ -160,6 +160,12 @@ export class CanvasStore {
   private contextLoading = false
   private patchChain: Promise<unknown> = Promise.resolve()
   private revs = new Map<string, number>()
+  /**
+   * Revs produced by this client's own patches/undo. Used to tell external
+   * (AI / other session) snapshot updates apart from local edits when marking
+   * 「上次查看以来」 unread changes (Stage B1).
+   */
+  private localRevs = new Map<string, number[]>()
   private pendingBoardId: string | null = null
   private lastBoardId: string | null = null
   private recoveredBoards = new Map<string, number>()
@@ -547,6 +553,24 @@ export class CanvasStore {
 
   /* -------------------------------- patch ------------------------------ */
 
+  /** Remember a rev this client itself produced (bounded per board). */
+  private noteLocalRev(boardId: string, rev: number): void {
+    if (!boardId || !Number.isFinite(rev)) return
+    const list = this.localRevs.get(boardId) ?? []
+    if (!list.includes(rev)) list.push(rev)
+    if (list.length > 64) list.splice(0, list.length - 64)
+    this.localRevs.set(boardId, list)
+  }
+
+  /**
+   * True when `rev` was produced by one of this client's own mutations, so a
+   * snapshot refresh landing on it must not raise unread markers.
+   */
+  isLocalRev(boardId: string | null | undefined, rev: number): boolean {
+    if (!boardId || !Number.isFinite(rev)) return false
+    return (this.localRevs.get(boardId) ?? []).includes(rev)
+  }
+
   patch(ops: CanvasOp[], options: PatchOptions = {}): Promise<PatchResult> {
     // Capture target board at call time so a queued patch never lands on a
     // board the user just switched to.
@@ -568,7 +592,10 @@ export class CanvasStore {
         const res = await api.postPatch({ workspace, board_id: boardId, base_rev: baseRev, ops, sessionId })
         const result = res.result
         if (result && result.ok && result.applied) {
-          if (typeof result.rev === 'number') this.revs.set(boardId, Math.max(this.revs.get(boardId) ?? 0, result.rev))
+          if (typeof result.rev === 'number') {
+            this.revs.set(boardId, Math.max(this.revs.get(boardId) ?? 0, result.rev))
+            this.noteLocalRev(boardId, result.rev)
+          }
           if (options.successToast) pushToast(options.successToast, 'success')
           if (this.state.activeBoardId === boardId) this.scheduleRefresh(40)
           return result
@@ -627,6 +654,7 @@ export class CanvasStore {
           }
           if (typeof result.rev === 'number') {
             this.revs.set(activeBoardId, Math.max(this.revs.get(activeBoardId) ?? 0, result.rev))
+            this.noteLocalRev(activeBoardId, result.rev)
           } else {
             this.revs.delete(activeBoardId)
           }
@@ -650,11 +678,22 @@ export class CanvasStore {
     return next
   }
 
-  async decideProposal(proposalId: string, decision: 'once' | 'grant' | 'reject'): Promise<ProposalDecisionResult> {
+  async decideProposal(
+    proposalId: string,
+    decision: 'once' | 'grant' | 'reject',
+    reason?: string,
+  ): Promise<ProposalDecisionResult> {
     const { workspaceKey, activeBoardId, sessionId } = this.state
     if (!workspaceKey || !activeBoardId) return { ok: false, error: { code: 'NO_BOARD', message: '当前没有打开的协作画板' } }
     try {
-      const res = await api.postProposalDecide(workspaceKey, activeBoardId, proposalId, decision, sessionId ?? undefined)
+      const res = await api.postProposalDecide(
+        workspaceKey,
+        activeBoardId,
+        proposalId,
+        decision,
+        sessionId ?? undefined,
+        reason,
+      )
       const result = res.result
       if (result && result.ok) {
         pushToast(
@@ -665,6 +704,7 @@ export class CanvasStore {
               : '已拒绝该提议',
           'success',
         )
+        if (typeof result.rev === 'number') this.noteLocalRev(activeBoardId, result.rev)
         this.revs.delete(activeBoardId)
         if (this.state.activeBoardId === activeBoardId) await this.refreshSnapshot()
         void this.refreshContext()
@@ -688,6 +728,7 @@ export class CanvasStore {
       const result = res.result
       if (result && result.ok) {
         pushToast(decision === 'accept' ? '已接受预览并写入画板' : '已拒绝预览，磁盘未变更', 'success')
+        if (typeof result.rev === 'number' && decision === 'accept') this.noteLocalRev(activeBoardId, result.rev)
         this.revs.delete(activeBoardId)
         if (this.state.activeBoardId === activeBoardId) await this.refreshSnapshot()
         return result

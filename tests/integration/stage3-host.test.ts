@@ -183,6 +183,9 @@ describe('Stage 3 host: canvas_read node_detail neighbors', () => {
         summary: '上游摘要',
         outputs: [{ path: 'artifacts/upstream.md', caption: '上游产出说明' }],
         latest_review_verdict: 'pass',
+        owner_session: null,
+        blocker_reason: null,
+        next_action: null,
         condition: 'a.status == done',
         label: '完成后执行',
         edge_type: 'normal',
@@ -194,6 +197,9 @@ describe('Stage 3 host: canvas_read node_detail neighbors', () => {
         title: '下游节点',
         kind: 'gate',
         status: 'pending',
+        owner_session: null,
+        gate_mode: 'human',
+        next_action: null,
         condition: 'b.status == done',
         label: '通过后验收',
         edge_type: 'normal',
@@ -457,7 +463,8 @@ describe('Stage 3 host: canvas_patch proposal fallback hint', () => {
     expect(invalid).not.toHaveProperty('fallback');
     expect(invalid).not.toHaveProperty('hint');
 
-    // Stale base_rev → CONFLICT, no fallback.
+    // Stale base_rev → CONFLICT (no propose fallback, but a rev-diff hint since
+    // the caller opted into rev checking by passing base_rev).
     const layout = await callTool('canvas_read', { board_id: 'fb', view: 'layout' });
     const stale = await callTool('canvas_patch', {
       board_id: 'fb',
@@ -467,7 +474,8 @@ describe('Stage 3 host: canvas_patch proposal fallback hint', () => {
     expect(stale.ok).toBe(false);
     expect(stale.error.code).toBe('CONFLICT');
     expect(stale).not.toHaveProperty('fallback');
-    expect(stale).not.toHaveProperty('hint');
+    expect(typeof stale.hint).toBe('string');
+    expect(stale.hint).toContain('base_rev');
 
     // Human-only gate decision: FORBIDDEN without capability/reason_code → no fallback.
     const humanOnly = await callTool('canvas_patch', {

@@ -281,3 +281,34 @@ node tests/e2e/perf-bench.mjs
 - 根因：React Flow 在拖拽节点 / 框选 / 连线时，只要指针进入画布内侧 40px 边缘带就会自动平移；分组框标题通常距画布顶部 20–35px，指针一按下即落在带内，视口在尚未移动鼠标时就开始平移（实测 `translate(-36px,-49px)` → `-43.375px`，约 5.6px 的抖动）。
 - 修复：`packages/web-ui/src/flow-props.ts` 统一关闭 `autoPanOnNodeDrag` / `autoPanOnSelection` / `autoPanOnConnect`，保留 `Space`+拖拽、中键平移、缩略图与底坞平移。
 - 验证：`tests/e2e/drag-stability.mjs`（CDP）把分组框对齐到距画布顶部 13px 后按住/拖动，断言视口 transform 不变、框仍跟随指针；把 `autoPanOnNodeDrag` 临时改回 `true` 时该检查失败（视口 y 漂移 13px），证明回归有效。`tests/web-ui/stage6-flow-props.test.ts` 守卫 props 接线。
+
+## 12. Stage A/B/C：AI 双向反馈闭环与低噪音协同
+
+### 12.1 构建与单测
+
+| 检查 | 结果 |
+|---|---|
+| `tsc -p tsconfig.json --noEmit` | 通过 |
+| `pnpm test` | **52 个文件 / 807 个测试通过**（新增 core `stage7-core` 11；integration `stage7-host-tools` 12、`stage7-export` 3；web-ui `stage7-recent-changes` 21、`stage7-proposals-export` 19、`stage6-flow-props` 2、`collab` +2） |
+| `pnpm build` | 通过：Host 4.07 MiB、Client 4.86 MiB（5,091,300 B）、`styles.ts` 288 KiB（12 个 CSS 模块） |
+| `scripts/verify.mjs` | **46/46 checks passed** |
+
+### 12.2 浏览器验收（新 Host 进程，15/15 断言）
+
+因长驻进程不会卸载旧路由/旧工具 schema，本轮在隔离的 `DSH_HOME` + 同版本 `dsh web`（独立端口、同一 profile 链接）上验证 Stage A 的 Host 侧协议；结果：
+
+- 外部会话 patch 后卡片出现 `.cc-card-unread-dot`，`title` 为 `外部变更 · 刚刚 · 状态改为 待审核`；缩放 <56%（`cc-flow-lod-far`）时圆点 `display:none`，拉回后恢复。
+- `⋯ → 最近变动` 显示 `未读 1`；「聚焦最近变动」后其余 3 个节点/边淡化、被改节点保持高亮（`aria-pressed=true`、`.cc-menu-recent-on`）；「标记已读」清空圆点并 toast。
+- 提议拒绝弹窗：`textarea[aria-label="拒绝原因（可选）"]` 计数 `12/200`，提交后列表出现「拒绝原因 请补充验收标准与回滚方案」，`proposals.json` 落盘 `status=rejected / decision_reason=… / decided_by=human`，并在隔离 Host 日志中完成对发起会话的通知。
+- `⋯ → 导出 JSON Canvas (.canvas)` 下载 `Stage-7-main.canvas`，toast `已导出 …`；`GET /board/export` 只读、不改 rev（integration 断言）。
+- 顶栏在 480 / 760 / 1440px × 浅/深色六种组合下均 `height=44px`、`scrollWidth-clientWidth=0`、页面无横向溢出；深色（`body[data-ds-dark-theme]`）下未读点为 8px 高对比圆点（白 2px 描边 + 蓝色微光），卡片布局无位移。
+- 全程 0 console error。
+
+### 12.3 截图（本地证据，未纳入 Git）
+
+`/tmp/s7verify/shots/canvas-480-light.png`、`canvas-480-dark-true.png`、`menu-focus.png`、`topbar-{480,760,1440}-{light,dark}.png`。
+
+### 12.4 已知限制
+
+- 已在真实 profile 中确认插件条目仍为 enabled；但**不改动用户正在使用的 `dsh web` 进程**，Stage A 的 Host 侧新路由/工具 schema 需下次重启 `dsh web` 后在该进程生效（本轮用隔离实例验证，避免中断用户会话）。
+- 「未读」ledger 按面板实例保存并写同一 `localStorage`；同一会话同时挂载侧栏 tab 与 session header 时，两者实时联动要等重挂载。

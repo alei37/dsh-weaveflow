@@ -63,6 +63,7 @@ export interface FakeHost {
       contentType?: string | null;
       sessionId?: string;
       workspace?: string;
+      board?: string;
     },
   ) => Promise<HttpResponse>;
   openSse: (

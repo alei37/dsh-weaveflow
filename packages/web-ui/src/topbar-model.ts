@@ -67,6 +67,61 @@ export function menuFilterOptions(): MenuFilterOption[] {
   return STATUS_FILTERS.map((filter) => ({ id: filter.id, label: filter.label, title: filter.title }))
 }
 
+export type RecentChangeActionId = 'focus' | 'mark-read'
+
+export interface RecentChangeRow {
+  id: RecentChangeActionId
+  label: string
+  title: string
+  /** Unread node count shown next to the row (0 disables both rows). */
+  count: number
+  disabled: boolean
+  /** Pressed state of the transient 「聚焦最近变动」 toggle. */
+  pressed: boolean
+}
+
+export interface RecentChangeMenu {
+  hint: string
+  count: number
+  rows: RecentChangeRow[]
+}
+
+/**
+ * 「最近变动」 section of the ⋯ menu (Stage B1): unread count, the transient
+ * focus toggle and 「标记已读」. Pure so the disabled/count behaviour is
+ * testable without rendering the menu.
+ */
+export function recentChangeMenu(options: { unreadCount: number; focused?: boolean }): RecentChangeMenu {
+  const raw = Number.isFinite(options?.unreadCount) ? Math.floor(options.unreadCount) : 0
+  const count = Math.max(0, raw)
+  const focused = Boolean(options?.focused)
+  const disabled = count === 0
+  return {
+    hint: count > 0 ? `未读 ${count}` : '暂无未读',
+    count,
+    rows: [
+      {
+        id: 'focus',
+        label: '聚焦最近变动',
+        title: disabled
+          ? '当前没有未读的外部 / AI 变动'
+          : `只看 ${count} 个自上次查看以来被外部 / AI 修改的节点（再次点击取消）`,
+        count,
+        disabled,
+        pressed: focused,
+      },
+      {
+        id: 'mark-read',
+        label: '标记已读',
+        title: disabled ? '没有需要标记的未读变动' : `把当前画板的 ${count} 个未读变动全部标记为已读`,
+        count,
+        disabled,
+        pressed: false,
+      },
+    ],
+  }
+}
+
 export type AttentionActionId = 'all' | 'locate-issue' | 'frontier'
 
 export interface AttentionActionOption {
@@ -121,8 +176,14 @@ export interface MoreMenuIndicators {
   dot: boolean
 }
 
-export function moreMenuIndicators(statusFilter: StatusFilter, attentionTotal: number): MoreMenuIndicators {
+export function moreMenuIndicators(
+  statusFilter: StatusFilter,
+  attentionTotal: number,
+  options?: { recentFocused?: boolean },
+): MoreMenuIndicators {
   const filterActive = statusFilter !== 'all'
   const attentionActive = Number.isFinite(attentionTotal) && attentionTotal > 0
-  return { filterActive, attentionActive, dot: filterActive }
+  // The ⋯ dot also flags the transient 「聚焦最近变动」 filter.
+  const recentActive = Boolean(options?.recentFocused)
+  return { filterActive, attentionActive, dot: filterActive || recentActive }
 }

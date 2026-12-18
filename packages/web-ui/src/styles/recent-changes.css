@@ -1,0 +1,72 @@
+/* Stage B1 — 「上次查看以来」 unread external/AI changes.
+ *
+ * Low-noise corner dot on cards (absolute, no layout shift, hidden at far-zoom
+ * LOD) plus the ⋯ menu rows that focus / clear the unread set. Tokens only so
+ * light/dark and the 480/760/1440 sidebar widths stay consistent. */
+
+/* --------------------------- unread card marker ------------------------- */
+/* Sits on the card's top-right corner ring, outside the text flow so showing
+ * it never reflows the title/summary. */
+.cc-card-unread-dot {
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  z-index: 3;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--cc-brand);
+  box-shadow:
+    0 0 0 2px var(--cc-card-bg),
+    0 0 7px color-mix(in srgb, var(--cc-brand) 55%, transparent);
+  pointer-events: none;
+}
+/* Far-zoom LOD keeps the overview calm (mirrors .cc-card-next / reason bars). */
+.cc-flow-wrap.cc-flow-lod-far .cc-card-unread-dot {
+  display: none !important;
+}
+
+/* ---------------------------- ⋯ menu rows ------------------------------ */
+.cc-menu-recent {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.cc-menu-recent .cc-menu-recent-item {
+  gap: 8px;
+}
+.cc-menu-recent .cc-menu-recent-item:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.cc-menu-recent .cc-menu-recent-item:disabled:hover {
+  background: transparent;
+}
+.cc-menu-recent-item.cc-menu-recent-on {
+  background: var(--cc-brand-soft);
+  color: var(--cc-brand);
+}
+.cc-menu-recent-item.cc-menu-recent-on > svg {
+  color: var(--cc-brand);
+}
+.cc-menu-recent-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  min-width: 17px;
+  height: 17px;
+  margin-left: auto;
+  padding: 0 4px;
+  border-radius: var(--cc-r-pill);
+  background: var(--cc-bg-soft);
+  color: var(--cc-text-2);
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+.cc-menu-recent-item.cc-menu-recent-on .cc-menu-recent-count {
+  background: var(--cc-brand);
+  color: var(--cc-on-brand);
+}
