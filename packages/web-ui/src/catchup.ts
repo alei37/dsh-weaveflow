@@ -433,18 +433,31 @@ export function serializeCatchUpCollapsed(state: Record<string, boolean>): strin
 }
 
 /** Whether the bar is collapsed for `boardId` (false by default / no storage). */
+/** Above this many items the bar starts collapsed (counts stay visible). */
+export const CATCHUP_AUTO_COLLAPSE_THRESHOLD = 3
+
+/** First-visit collapse policy: a long queue must not eat the canvas. */
+export function defaultCatchUpCollapsed(itemCount: number): boolean {
+  return Number.isFinite(itemCount) && itemCount > CATCHUP_AUTO_COLLAPSE_THRESHOLD
+}
+
 export function loadCatchUpCollapsed(
   boardId: string | null | undefined,
   storage?: CatchUpStorage | null,
+  itemCount = 0,
 ): boolean {
   const id = typeof boardId === 'string' ? boardId.trim() : ''
   const target = storage === undefined ? defaultStorage() : storage
-  if (!id || !target) return false
+  const fallback = defaultCatchUpCollapsed(itemCount)
+  if (!id || !target) return fallback
   try {
     const raw = target.getItem(CATCHUP_COLLAPSED_STORAGE_KEY)
-    return raw ? parseCatchUpCollapsed(raw)[id] === true : false
+    if (!raw) return fallback
+    const stored = parseCatchUpCollapsed(raw)[id]
+    // An explicit expand/collapse always wins over the count-based default.
+    return stored === undefined ? fallback : stored === true
   } catch {
-    return false
+    return fallback
   }
 }
 

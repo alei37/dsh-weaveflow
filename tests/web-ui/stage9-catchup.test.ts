@@ -24,6 +24,8 @@ import {
   catchUpKindLabel,
   catchUpSummaryText,
   CATCHUP_KINDS,
+  CATCHUP_AUTO_COLLAPSE_THRESHOLD,
+  defaultCatchUpCollapsed,
   CATCHUP_COLLAPSED_STORAGE_KEY,
   loadCatchUpCollapsed,
   nextCatchUpIndex,
@@ -388,6 +390,42 @@ describe('collapsed state persistence', () => {
     ])
   })
 
+  it('starts collapsed for long queues but lets an explicit choice win', () => {
+    // Short queue: expanded (counts + rows fit comfortably).
+    expect(defaultCatchUpCollapsed(0)).toBe(false)
+    expect(defaultCatchUpCollapsed(CATCHUP_AUTO_COLLAPSE_THRESHOLD)).toBe(false)
+    // Long queue: collapsed so the bar does not cover a 480px canvas.
+    expect(defaultCatchUpCollapsed(CATCHUP_AUTO_COLLAPSE_THRESHOLD + 1)).toBe(true)
+    expect(loadCatchUpCollapsed('board-1', memoryStorage(), 4)).toBe(true)
+    // Explicit expand persists even with a long queue.
+    const storage = memoryStorage()
+    saveCatchUpCollapsed('board-1', false, storage)
+    expect(loadCatchUpCollapsed('board-1', storage, 9)).toBe(false)
+    saveCatchUpCollapsed('board-2', true, storage)
+    expect(loadCatchUpCollapsed('board-2', storage, 1)).toBe(true)
+    // Without storage the count-based default still applies.
+    expect(loadCatchUpCollapsed('board-1', null, 5)).toBe(true)
+  })
+
+  it('renders a long queue collapsed on first visit', () => {
+    const board = fullBoard()
+    const items = buildCatchUp(board, { now: NOW })
+    expect(items.length).toBeGreaterThan(CATCHUP_AUTO_COLLAPSE_THRESHOLD)
+    const html = renderToStaticMarkup(
+      React.createElement(CatchUpBar, {
+        boardId: 'board-1',
+        items,
+        storage: memoryStorage(),
+        onSelect() {},
+        onMarkAllRead() {},
+      }),
+    )
+    expect(html).toContain('data-collapsed="true"')
+    expect(html).toContain(`data-total="${items.length}"`)
+    expect(html).not.toContain('cc-catchup-row')
+    expect(html).toContain('展开')
+  })
+
   it('parses tolerantly and never throws without storage', () => {
     expect(parseCatchUpCollapsed('not json')).toEqual({})
     expect(parseCatchUpCollapsed(null)).toEqual({})
@@ -437,7 +475,7 @@ describe('CatchUpBar server render', () => {
         boardId: 'board-1',
         items,
         currentId: items[0]!.id,
-        storage: memoryStorage(),
+        storage: memoryStorage({ [CATCHUP_COLLAPSED_STORAGE_KEY]: JSON.stringify({ 'board-1': false }) }),
         onSelect() {},
         onNavigate() {},
         onApprove() {},
@@ -562,7 +600,7 @@ describe('buildCatchUp — pending previews', () => {
       React.createElement(CatchUpBar, {
         boardId: 'board-1',
         items,
-        storage: memoryStorage(),
+        storage: memoryStorage({ [CATCHUP_COLLAPSED_STORAGE_KEY]: JSON.stringify({ 'board-1': false }) }),
         onSelect() {},
         onApprove() {},
         onReject() {},

@@ -80,3 +80,30 @@
 4. P2：`CanvasBoard.tsx`/`CanvasPanel.tsx`/`store.ts`/`app.css` 偏大，顺手再拆。
 5. P2：窄侧栏下命令面板与回看条同时打开会互相遮挡。
 6. P2：`useNudgeQueue` 冻结快照在极端并发下会以 CONFLICT 拒绝（安全），可考虑 delta 语义。
+
+## Round 4 — 回看条长队列挤占窄屏画布（P1，已修复）
+
+**证据（修复前）**
+- `packages/web-ui/src/CatchUpBar.tsx:47` 初值固定 `loadCatchUpCollapsed()`（无存储即 false），5 条待办在 480px 侧栏展开后实测高 **193px**，占掉画布顶部约 1/4；`stage9-resp-dark-480` 截图可见 4 条时已占约 90px。
+- 回看条的定位是「低噪音、可折叠」；默认全展开与 480px 场景冲突（顶栏已刻意压缩到 44px）。
+
+**修复**
+- `packages/web-ui/src/catchup.ts`：`CATCHUP_AUTO_COLLAPSE_THRESHOLD = 3`、`defaultCatchUpCollapsed(count)`；
+  `loadCatchUpCollapsed(boardId, storage, itemCount)` 在**无显式记录**时按队列长度给默认值，用户的展开/收起选择永远优先（按画板持久化）。
+- `packages/web-ui/src/CatchUpBar.tsx`：初值与切板时传入 `items.length`；折叠时仍是 `🔔 N 处待回看 · 待审 x · 异常 y` 一行 + 导航 + 全部已读 + 展开。
+- 测试：`tests/web-ui/stage9-catchup.test.ts` +2（默认折叠边界 3/4、显式展开覆盖长队列、无 storage 时仍折叠、长队列 SSR 首屏折叠且摘要可见）；两条既有的「展开渲染行」用例改为显式写入 `expanded` 偏好，保证语义清晰。
+
+**实测**
+- CDP 480px（5 条待办）：首屏 `data-collapsed="true"`、0 行、高 **34px**；点「展开」→ 5 行、高 193px、无横向溢出；再收起后 `localStorage` = `{"main":true}`（6/6 PASS，0 console error）。
+- 回归：`stage9` 响应式 13/13、`stage10` 交互 8/8、`drag-stability` PASS。
+- 门禁：891 tests / 59 files（+2）、`build` 成功、`verify 46/46`。
+
+## 循环结束（MAX_ROUNDS = 4 已用尽）
+
+剩余事项（不阻塞发布，留待下一轮评估）
+1. P2：预览行只打开审阅面板，不聚焦受影响节点（可先 `focusNodeRef` 高亮 `visual.changed.node_ids`）。
+2. P2：性能基准的 DOM mutation 计数受依赖链暗化影响；建议改为 Profiler/引用命中断言。
+3. P2：`CanvasBoard.tsx`(2647)/`CanvasPanel.tsx`/`store.ts`/`app.css` 仍偏大，顺手再拆。
+4. P2：窄侧栏下命令面板与回看条同时打开会互相遮挡（回看条在面板打开时已隐藏，仍可观察是否需要更早收起）。
+5. P2：`useNudgeQueue` 冻结快照在极端并发下会以 CONFLICT 拒绝（安全），可考虑 delta 语义。
+6. P3：回看条行内「预览」暂不支持键盘快捷键（目前必须点按）。

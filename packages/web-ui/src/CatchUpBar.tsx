@@ -2,6 +2,8 @@
  * Stage 3.1 — 协同待办 / 回放条 (catch-up bar).
  *
  * A compact, low-noise overlay above the canvas: one 36px line with the
+ * canonical summary; four or more rows start collapsed so the bar never eats
+ * a narrow sidebar. One line with the
  * canonical summary (`catchUpSummaryText`), `‹ 上一处 / 下一处 ›`,
  * `全部已读` and `收起 / 展开`, plus — once expanded — at most six scrollable
  * rows. Gate rows expose inline 通过 / 驳回; both go through the panel's
@@ -56,11 +58,15 @@ export function CatchUpBar({
   onReject,
   onMarkAllRead,
 }: CatchUpBarProps) {
-  const [collapsed, setCollapsed] = useState<boolean>(() => loadCatchUpCollapsed(boardId, storage))
+  // A long queue (audit R4) starts collapsed: the one-line summary already
+  // carries the counts, and 4+ rows on a 480px sidebar would cover the canvas.
+  const [collapsed, setCollapsed] = useState<boolean>(() =>
+    loadCatchUpCollapsed(boardId, storage, items.length),
+  )
 
   // Re-read the per-board flag when the panel switches boards.
   useEffect(() => {
-    setCollapsed(loadCatchUpCollapsed(boardId, storage))
+    setCollapsed(loadCatchUpCollapsed(boardId, storage, items.length))
   }, [boardId]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const toggle = useCallback(() => {
