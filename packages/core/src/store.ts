@@ -804,6 +804,9 @@ export class WorkspaceStore {
             rev: state.rev,
             counts,
             pending_proposals: state.proposals.filter((proposal) => proposal.status === 'pending').length,
+            pending_previews: (this.ticketStore?.listPreviews(state.meta.id) ?? []).filter(
+              (preview) => preview.status === 'pending',
+            ).length,
             groups: state.layout.groups ?? [],
             summaries,
             notes,

@@ -8,6 +8,7 @@
  *            the `recent-changes.ts` ledger (`latestEntryFor` +
  *            `formatRecentChange`) so the bar and the cards agree,
  *   proposal pending `canvas_propose` proposals of this board (newest first),
+ *   preview  pending `preview_then_accept` previews of this board (newest first),
  *   gate     `waiting_review` nodes — real gates additionally offer inline
  *            通过 / 驳回 through the same `gate_decision` path as the drawer,
  *   issue    `blocked` / `failed` nodes (blocked before failed, then title).
@@ -17,7 +18,7 @@
  * take an injectable storage and silently no-op when it is unavailable
  * (private mode / server render), mirroring `recent-changes.ts`.
  */
-import type { BoardSnapshot, CanvasOp, NodeSummary, ProposalSummary } from '@dsh-weaveflow/core/protocol'
+import type { BoardSnapshot, CanvasOp, NodeSummary, Preview, ProposalSummary } from '@dsh-weaveflow/core/protocol'
 import { statusLabel } from '@dsh-weaveflow/core/protocol'
 import {
   attentionIssueReason,
@@ -31,24 +32,26 @@ import { formatRecentChange, latestEntryFor, relativeTimeLabel, type RecentChang
 /* Types                                                               */
 /* ------------------------------------------------------------------ */
 
-export type CatchUpKind = 'unread' | 'proposal' | 'gate' | 'issue'
+export type CatchUpKind = 'unread' | 'proposal' | 'preview' | 'gate' | 'issue'
 
-/** Stable display order of the four kinds. */
-export const CATCHUP_KINDS: readonly CatchUpKind[] = ['unread', 'proposal', 'gate', 'issue'] as const
+/** Stable display order of the five kinds. */
+export const CATCHUP_KINDS: readonly CatchUpKind[] = ['unread', 'proposal', 'preview', 'gate', 'issue'] as const
 
 const KIND_LABELS: Record<CatchUpKind, string> = {
   unread: '未读',
   proposal: '提议',
+  preview: '预览',
   gate: '待审',
   issue: '异常',
 }
 
 export interface CatchUpItem {
-  /** Stable id: `unread:<node>`, `proposal:<id>`, `gate:<node>`, `issue:<node>`. */
+  /** Stable id: `unread:<node>`, `proposal:<id>`, `preview:<id>`, `gate:<node>`, `issue:<node>`. */
   id: string
   kind: CatchUpKind
   nodeId?: string
   proposalId?: string
+  previewId?: string
   title: string
   detail: string
   /** Change / creation timestamp when one is known (unread + proposal). */
@@ -61,11 +64,14 @@ export interface CatchUpCounts {
   total: number
   unread: number
   proposal: number
+  preview: number
   gate: number
   issue: number
 }
 
 export interface CatchUpOptions {
+  /** Pending previews waiting for a human accept/reject (defaults to `snapshot.previews`). */
+  previews?: readonly Preview[]
   /** Unread node ids, newest first (see `unreadNodeIds`). */
   unreadNodeIds?: Iterable<string>
   /** Per-node detail text (e.g. `formatRecentChange` output). */
@@ -198,6 +204,32 @@ export function buildCatchUp(
     return item
   })
 
+  /* ---- previews: pending preview_then_accept previews, newest first ---- */
+  const previewItems: CatchUpItem[] = (options.previews ?? snapshot.previews ?? [])
+    .filter(
+      (preview) =>
+        Boolean(preview && preview.status === 'pending' && preview.id) &&
+        (boardId === null || !preview.board_id || preview.board_id === boardId),
+    )
+    .sort((a, b) => {
+      const byDate = String(b.created_at ?? '').localeCompare(String(a.created_at ?? ''))
+      return byDate !== 0 ? byDate : String(a.id).localeCompare(String(b.id))
+    })
+    .map((preview) => {
+      const ts = finite(Date.parse(preview.created_at))
+      const ago = ts === undefined ? '' : relativeTimeLabel(ts, now)
+      const files = Array.isArray(preview.files) ? preview.files.length : 0
+      const item: CatchUpItem = {
+        id: `preview:${preview.id}`,
+        kind: 'preview',
+        previewId: preview.id,
+        title: oneLine(preview.description) || `AI 变更预览 ${preview.id}`,
+        detail: ['待接受', `${files} 个文件`, ago].filter(Boolean).join(' · '),
+      }
+      if (ts !== undefined) item.ts = ts
+      return item
+    })
+
   /* ---- gates: every waiting_review node, by title ---- */
   const reviewNodes = nodes
     .filter((node): node is NodeSummary => Boolean(node && isAttentionReview(node)))
@@ -235,7 +267,7 @@ export function buildCatchUp(
     }
   })
 
-  return [...unread, ...proposalItems, ...gateItems, ...issueItems]
+  return [...unread, ...proposalItems, ...previewItems, ...gateItems, ...issueItems]
 }
 
 /* ------------------------------------------------------------------ */
@@ -243,7 +275,7 @@ export function buildCatchUp(
 /* ------------------------------------------------------------------ */
 
 export function catchUpCounts(items: readonly CatchUpItem[] | null | undefined): CatchUpCounts {
-  const counts: CatchUpCounts = { total: 0, unread: 0, proposal: 0, gate: 0, issue: 0 }
+  const counts: CatchUpCounts = { total: 0, unread: 0, proposal: 0, preview: 0, gate: 0, issue: 0 }
   for (const item of items ?? []) {
     if (!item) continue
     counts.total += 1
@@ -264,7 +296,7 @@ export function catchUpBreakdownText(items: readonly CatchUpItem[] | null | unde
 
 /**
  * Canonical single-line bar text, e.g.
- * `🔔 3 处待回看 · 未读 1 · 提议 1 · 待审 1`. Empty string when nothing is
+ * `🔔 4 处待回看 · 未读 1 · 提议 1 · 预览 1 · 待审 1`. Empty string when nothing is
  * pending (the bar is hidden then).
  */
 export function catchUpSummaryText(items: readonly CatchUpItem[] | null | undefined): string {

@@ -51,6 +51,8 @@ export interface BriefingBoardState {
   rev: number;
   counts: BriefingStatusCounts;
   pending_proposals: number;
+  /** Pending `preview_then_accept` previews waiting for a human accept/reject. */
+  pending_previews?: number;
   /** Group layout entries in `layout.groups` order. */
   groups: GroupLayout[];
   /** Public node summaries in graph order. */
@@ -135,6 +137,7 @@ function renderActiveBoard(meta: BoardMeta, state: BriefingBoardState): string[]
     '',
     `总进度：${done}/${total}；ready ${counts.ready}、running ${counts.running}、waiting_review ${counts.waiting_review}、blocked ${counts.blocked}、failed ${counts.failed}、pending ${counts.pending}`,
     `待审批提议：${state.pending_proposals} 条`,
+    `待接受预览：${state.pending_previews ?? 0} 条`,
   );
   const groupProgress = renderGroupProgress(state.groups, state.summaries);
   if (groupProgress) lines.push(groupProgress);

@@ -634,6 +634,10 @@ describe('WorkspaceStore permissions and tickets', () => {
     expect(snap.previews.length).toBe(1);
     expect(snap.previews[0]!.files.length).toBeGreaterThan(0);
     expect(snap.previews[0]!.visual?.nodes?.find((node) => node.id === 'a')?.summary).toBe('需要预览');
+    // The workspace briefing must expose pending previews to the AI (parity
+    // with `canvas_read(view="briefing").pending_previews`).
+    await store.refreshWorkspaceBriefing();
+    expect(await read('.dsh-canvas/BRIEFING.md')).toContain('待接受预览：1 条');
     // A second preview from the same ticket must fail (ticket used).
     const again = await store.patch(
       id,
@@ -647,6 +651,8 @@ describe('WorkspaceStore permissions and tickets', () => {
     expect(await read(`workflows/${id}/nodes/a.md`)).toContain('需要预览');
     const after = await store.getSnapshot(id, HUMAN);
     expect(after.previews.length).toBe(0);
+    await store.refreshWorkspaceBriefing();
+    expect(await read('.dsh-canvas/BRIEFING.md')).toContain('待接受预览：0 条');
     // Rejected preview leaves files unchanged.
     const ticket2 = (
       await store.issueTicket({

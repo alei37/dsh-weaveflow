@@ -262,10 +262,11 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
     }
     return labels
   }, [recentChanges, activeBoardKey, unreadIds])
-  /** Stage 3.1 — ordered catch-up list (unread → proposals → gates → issues). */
+  /** Stage 3.1 — ordered catch-up list (unread → proposals → previews → gates → issues). */
   const catchUpItems = useMemo<CatchUpItem[]>(() => {
     if (!snap) return []
     return buildCatchUp(snap, {
+      previews: snap.previews ?? [],
       unreadNodeIds: unreadIds,
       labels: unreadLabels,
       recentChanges,
@@ -790,6 +791,11 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
         setProposalsOpen({ tab: 'proposals' })
         return
       }
+      if (item.kind === 'preview' && item.previewId) {
+        // Pending previews are accepted/rejected in the preview review sheet.
+        panelApi.openPreviewReview(item.previewId)
+        return
+      }
       if (item.nodeId) {
         // Unread / gate / issue: open the drawer in list view, focus the card
         // on the canvas otherwise.
@@ -800,7 +806,7 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
         setRecentChanges((current) => markNodesRead(current, activeBoardKey, [item.nodeId as string]))
       }
     },
-    [activeBoardKey, viewMode],
+    [activeBoardKey, panelApi, viewMode],
   )
 
   /** Inline 通过: the same `gate_decision` payload the drawer sends. */

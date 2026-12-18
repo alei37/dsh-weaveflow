@@ -75,6 +75,7 @@ function makeInput(
                     rev: 7,
                     counts,
                     pending_proposals: 2,
+                    pending_previews: 1,
                     groups: options.groups ?? [],
                     summaries,
                   },

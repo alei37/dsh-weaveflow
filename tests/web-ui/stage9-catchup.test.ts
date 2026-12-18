@@ -12,6 +12,7 @@ import type {
   BoardSnapshot,
   GraphEdge,
   NodeSummary,
+  Preview,
   ProposalSummary,
 } from '@dsh-weaveflow/core/protocol'
 import {
@@ -22,6 +23,7 @@ import {
   catchUpItemAt,
   catchUpKindLabel,
   catchUpSummaryText,
+  CATCHUP_KINDS,
   CATCHUP_COLLAPSED_STORAGE_KEY,
   loadCatchUpCollapsed,
   nextCatchUpIndex,
@@ -94,7 +96,12 @@ function proposal(id: string, over: Partial<ProposalSummary> = {}): ProposalSumm
 
 function snapshot(
   nodes: NodeSummary[],
-  options: { edges?: GraphEdge[]; proposals?: ProposalSummary[]; notes?: { id: string; text: string }[] } = {},
+  options: {
+    edges?: GraphEdge[]
+    proposals?: ProposalSummary[]
+    previews?: Preview[]
+    notes?: { id: string; text: string }[]
+  } = {},
 ): BoardSnapshot {
   const edges = options.edges ?? []
   return {
@@ -120,7 +127,7 @@ function snapshot(
       notes: (options.notes ?? []).map((note, index) => ({ ...note, x: index * 200, y: 400, width: 180, height: 120 })),
     },
     proposals: options.proposals ?? [],
-    previews: [],
+    previews: options.previews ?? [],
     alerts: [],
     acl_mode: 'open',
     board_links: {},
@@ -148,7 +155,7 @@ function memoryStorage(initial: Record<string, string> = {}): CatchUpStorage & {
 }
 
 /** Board with one of each catch-up kind, used by the ordering + SSR tests. */
-function fullBoard(): BoardSnapshot {
+function fullBoard(extra: { proposals?: ProposalSummary[]; previews?: Preview[] } = {}): BoardSnapshot {
   const nodes = [
     summary('impl', { title: '实现功能', status: 'running', owner_session: 's-ai' }),
     summary('gate', { title: 'Alpha 验收门', kind: 'gate', status: 'waiting_review', gate_mode: 'human' }),
@@ -161,7 +168,8 @@ function fullBoard(): BoardSnapshot {
   ]
   return snapshot(nodes, {
     edges: [edge('e1', 'impl', 'gate'), edge('e2', 'gate', 'impl', 'loop_back')],
-    proposals: [
+    previews: extra.previews ?? [],
+    proposals: extra.proposals ?? [
       proposal('p-old', { created_at: '2026-12-17T09:00:00.000Z', summary: '较早的提议' }),
       proposal('p-new', { created_at: '2026-12-18T09:00:00.000Z', summary: '最新的提议' }),
       proposal('p-accepted', { status: 'approved', summary: '已批准的提议' }),
@@ -307,7 +315,7 @@ describe('counts and labels', () => {
       labels: { u1: 'AI · 刚刚 · 状态改为 进行中', u2: 'AI · 3 分钟前 · 摘要已更新' },
       now: NOW,
     })
-    expect(catchUpCounts(items)).toEqual({ total: 5, unread: 2, proposal: 1, gate: 1, issue: 1 })
+    expect(catchUpCounts(items)).toEqual({ total: 5, unread: 2, proposal: 1, preview: 0, gate: 1, issue: 1 })
     expect(catchUpSummaryText(items)).toBe('🔔 5 处待回看 · 未读 2 · 提议 1 · 待审 1 · 异常 1')
     expect(catchUpBreakdownText(items)).toBe(' · 未读 2 · 提议 1 · 待审 1 · 异常 1')
   })
@@ -315,7 +323,7 @@ describe('counts and labels', () => {
   it('has an empty summary / zero counts for no items', () => {
     expect(catchUpSummaryText([])).toBe('')
     expect(catchUpBreakdownText([])).toBe('')
-    expect(catchUpCounts([])).toEqual({ total: 0, unread: 0, proposal: 0, gate: 0, issue: 0 })
+    expect(catchUpCounts([])).toEqual({ total: 0, unread: 0, proposal: 0, preview: 0, gate: 0, issue: 0 })
   })
 
   it('labels every kind', () => {
@@ -482,5 +490,91 @@ describe('CatchUpBar server render', () => {
       }),
     )
     expect(html).toBe('')
+  })
+})
+
+/* --------------------- previews (preview_then_accept) ------------------ */
+
+function preview(id: string, over: Partial<Preview> = {}): Preview {
+  return {
+    id,
+    ticket_id: `ticket-${id}`,
+    board_id: 'board-1',
+    session_id: 'sess-ai',
+    created_at: NOW.toString(),
+    status: 'pending',
+    files: [{ path: 'workflows/board-1/nodes/impl.md', before: '# old', after: '# new' }],
+    before_rev: 6,
+    ...over,
+  }
+}
+
+describe('buildCatchUp — pending previews', () => {
+  it('places previews after proposals and before gates, newest first', () => {
+    const board = fullBoard({
+      proposals: [proposal('p-1', { summary: '待审提议', created_at: new Date(NOW - 120_000).toISOString() })],
+      previews: [
+        preview('pv-new', {
+          created_at: new Date(NOW - 30_000).toISOString(),
+          description: '补充 e2e 用例',
+          files: [
+            { path: 'a.md', before: null, after: 'x' },
+            { path: 'b.md', before: 'y', after: 'z' },
+          ],
+        }),
+        preview('pv-old', { created_at: new Date(NOW - 900_000).toISOString(), description: '旧预览' }),
+        preview('pv-done', { status: 'accepted' }),
+        preview('pv-other', { board_id: 'board-2', created_at: new Date(NOW - 10_000).toISOString() }),
+      ],
+    })
+    const items = buildCatchUp(board, { now: NOW })
+    const kinds = items.map((item) => item.kind)
+    expect(kinds.indexOf('preview')).toBeGreaterThan(kinds.indexOf('proposal'))
+    expect(kinds.indexOf('preview')).toBeLessThan(kinds.indexOf('gate'))
+    expect(items.filter((item) => item.kind === 'preview').map((item) => item.previewId)).toEqual(['pv-new', 'pv-old'])
+    expect(items.find((item) => item.previewId === 'pv-new')?.detail).toContain('待接受 · 2 个文件')
+    expect(items.find((item) => item.previewId === 'pv-new')?.title).toBe('补充 e2e 用例')
+  })
+
+  it('counts and labels previews in the summary line', () => {
+    const board = fullBoard({
+      previews: [preview('pv-1', { created_at: new Date(NOW).toISOString() })],
+    })
+    const items = buildCatchUp(board, { now: NOW })
+    const counts = catchUpCounts(items)
+    expect(counts.preview).toBe(1)
+    expect(counts.total).toBe(items.length)
+    expect(catchUpBreakdownText(items)).toContain('预览 1')
+    expect(catchUpSummaryText(items)).toContain('预览 1')
+    expect(catchUpKindLabel('preview')).toBe('预览')
+    expect(CATCHUP_KINDS).toEqual(['unread', 'proposal', 'preview', 'gate', 'issue'])
+  })
+
+  it('has no preview rows when the snapshot has no pending preview', () => {
+    const board = fullBoard({ previews: [preview('pv-acc', { status: 'accepted' })] })
+    expect(catchUpCounts(buildCatchUp(board, { now: NOW })).preview).toBe(0)
+  })
+
+  it('renders the preview row in the bar without gate decisions', () => {
+    const board = fullBoard({ previews: [preview('pv-ssr', { description: '补验收断言' })] })
+    const items = buildCatchUp(board, { now: NOW })
+    const html = renderToStaticMarkup(
+      React.createElement(CatchUpBar, {
+        boardId: 'board-1',
+        items,
+        storage: memoryStorage(),
+        onSelect() {},
+        onApprove() {},
+        onReject() {},
+        onMarkAllRead() {},
+      }),
+    )
+    expect(html).toContain('data-item-id="preview:pv-ssr"')
+    expect(html).toContain('data-kind="preview"')
+    expect(html).toContain('>预览<')
+    expect(html).toContain('待接受 · 1 个文件')
+    // Preview rows are not gates: no inline approve/reject inside the row.
+    const previewRow = html.split('data-item-id="preview:pv-ssr"')[1].split('</div>')[0]
+    expect(previewRow).not.toContain('data-catchup-gate')
   })
 })

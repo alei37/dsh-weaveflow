@@ -599,3 +599,13 @@ Session resolution: client sends `sessionId`; host resolves `cwd` via
   (`view-frontier|issues|review|unread|running`, `view-list|view-canvas`,
   `create-node`, `arrange`, `export`); node items only appear while typing.
   `collab.ts` gains `runningNodesMatch` (append-only helper).
+  Audit loop R1: `catchup.ts` adds a fifth kind `preview` (order
+  `unread → proposal → preview → gate → issue`; `CatchUpOptions.previews`
+  defaults to `snapshot.previews`; ids `preview:<id>`; row detail
+  `待接受 · N 个文件 · 相对时间`; `CatchUpCounts.preview`). Clicking a preview
+  row calls `panelApi.openPreviewReview(id)` (the existing `PreviewReview`
+  sheet, `.cc-preview-sheet`); accepting/rejecting still goes through
+  `store.decidePreview`, never local-only state. `briefing.ts` now renders
+  `待接受预览：N 条` (from `ticketStore.listPreviews(board).status==='pending'`),
+  matching `canvas_read(view="briefing").pending_previews` and the topbar
+  `需我处理` badge — same fact, three surfaces.
