@@ -467,32 +467,24 @@ describe('Stage 2: agent-visible schema (22 ops)', () => {
     'gate_decision',
   ];
 
-  it('exposes 22 oneOf branches including the 10 new ops and hand-off fields', () => {
+  it('exposes all 22 ops through the compact enum + field notes, including hand-off fields', () => {
     for (const toolName of ['canvas_patch', 'canvas_propose']) {
       const definition = host.tools.get(toolName);
       const opsSchema = definition.parameters.properties.ops.items;
-      expect(Array.isArray(opsSchema.oneOf)).toBe(true);
-      expect(opsSchema.oneOf).toHaveLength(22);
-      const consts = opsSchema.oneOf.map((branch: any) => branch.properties?.op?.const);
+      expect(opsSchema.oneOf).toBeUndefined();
+      const consts = opsSchema.properties.op.enum;
+      expect(consts).toHaveLength(22);
       expect(consts.sort()).toEqual([...ALL_OPS].sort());
       for (const op of NEW_OPS) expect(consts).toContain(op);
       expect(consts).not.toContain('set_frozen');
-      for (const branch of opsSchema.oneOf) {
-        expect(branch.properties.op.const).toBeTruthy();
-        expect(branch.required).toContain('op');
-      }
+      expect(opsSchema.required).toContain('op');
+      const notes = String(opsSchema.description);
+      for (const op of ALL_OPS) expect(notes, op).toContain(`${op}(`);
     }
 
-    const patchSchema = host.tools.get('canvas_patch').parameters.properties.ops.items;
-    const addNode = patchSchema.oneOf.find((branch: any) => branch.properties.op.const === 'add_node');
-    for (const field of ['blocker_reason', 'next_action']) {
-      expect(addNode.properties.node.properties[field]).toMatchObject({ type: ['string', 'null'] });
-    }
-    expect(addNode.properties.node.properties.blocker_reason).toBeTruthy();
-    const updateNode = patchSchema.oneOf.find((branch: any) => branch.properties.op.const === 'update_node');
-    for (const field of ['blocker_reason', 'next_action']) {
-      expect(updateNode.properties.patch.properties[field]).toMatchObject({ type: ['string', 'null'] });
-    }
+    // Hand-off fields stay documented for the model inside the compact notes.
+    const patchNotes = String(host.tools.get('canvas_patch').parameters.properties.ops.items.description);
+    for (const field of ['blocker_reason', 'next_action']) expect(patchNotes).toContain(field);
 
     // Tool descriptions list all 22 ops explicitly and never expose set_frozen.
     const patchDesc = host.tools.get('canvas_patch').description;

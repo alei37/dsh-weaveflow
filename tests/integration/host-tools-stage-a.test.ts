@@ -72,42 +72,52 @@ afterEach(async () => {
 });
 
 describe('Stage A: agent-visible schema', () => {
-  it('describes high-frequency ops with oneOf and never exposes set_frozen to agents', () => {
+  it('describes high-frequency ops with the compact schema and never exposes set_frozen to agents', () => {
+    const allowed = [
+      'add_node',
+      'update_node',
+      'remove_node',
+      'update_node_body',
+      'replace_node_lines',
+      'add_edge',
+      'update_edge',
+      'remove_edge',
+      'set_board_title',
+      'set_paused',
+      'add_group',
+      'update_group',
+      'remove_group',
+      'set_node_layout',
+      'add_sticky',
+      'update_sticky',
+      'remove_sticky',
+      'attach_artifact',
+      'detach_artifact',
+      'pin_artifact',
+      'append_directive',
+      'gate_decision',
+    ];
     for (const toolName of ['canvas_patch', 'canvas_propose']) {
       const definition = host.tools.get(toolName);
       const opsSchema = definition.parameters.properties.ops.items;
-      expect(Array.isArray(opsSchema.oneOf)).toBe(true);
-      const allowed = [
-        'add_node',
-        'update_node',
-        'remove_node',
-        'update_node_body',
-        'replace_node_lines',
-        'add_edge',
-        'update_edge',
-        'remove_edge',
-        'set_board_title',
-        'set_paused',
-        'add_group',
-        'update_group',
-        'remove_group',
-        'set_node_layout',
-        'add_sticky',
-        'update_sticky',
-        'remove_sticky',
-        'attach_artifact',
-        'detach_artifact',
-        'pin_artifact',
-        'append_directive',
-        'gate_decision',
-      ];
-      const consts = opsSchema.oneOf.map((branch: any) => branch.properties?.op?.const);
-      expect(consts.sort()).toEqual([...allowed].sort());
-      for (const branch of opsSchema.oneOf) {
-        expect(branch.properties.op.const).toBeTruthy();
-        expect(branch.required).toContain('op');
-      }
+      expect(opsSchema.type).toBe('object');
+      expect(opsSchema.oneOf).toBeUndefined();
+      expect(opsSchema.required).toEqual(['op']);
+      expect(opsSchema.additionalProperties).toBe(true);
+      expect([...opsSchema.properties.op.enum].sort()).toEqual([...allowed].sort());
+      // The compact description must still spell out the fields per op.
+      const notes = String(opsSchema.description);
+      for (const op of allowed) expect(notes, op).toContain(`${op}(`);
+      expect(notes).toContain('add_node(node,layout?)');
+      expect(notes).toContain('update_node(node_id,patch)');
+      expect(notes).toContain('replace_node_lines(node_id,start_line,end_line,content)');
+      expect(notes).toContain('gate_decision(node_id,decision(approve|reject),comment?,reopen_loop_back?');
+      expect(notes).toContain('blocker_reason/next_action');
     }
+    // Both tools share the exact same ops schema instance (no duplicated table).
+    expect(host.tools.get('canvas_patch').parameters.properties.ops.items).toBe(
+      host.tools.get('canvas_propose').parameters.properties.ops.items,
+    );
     expect(host.tools.get('canvas_patch').parameters.properties.auto_layout.type).toBe('boolean');
     const allText = JSON.stringify(
       [...host.tools.entries()].map(([name, definition]) => ({ name, description: definition.description, parameters: definition.parameters })),
