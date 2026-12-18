@@ -134,6 +134,12 @@ export interface PatchOptions {
   successToast?: string
   /** Disable the local-first snapshot for this patch (defaults to enabled). */
   optimistic?: boolean
+  /**
+   * Target board. Defaults to the active board, but a queued edit (e.g. a
+   * debounced arrow-key nudge) must keep the board it was started on so a
+   * board switch inside the quiet window cannot land the ops on the new board.
+   */
+  boardId?: string
 }
 
 const ERROR_TOASTS: Record<string, string> = {
@@ -578,9 +584,9 @@ export class CanvasStore {
     // Capture target board at call time so a queued patch never lands on a
     // board the user just switched to.
     const workspace = this.state.workspaceKey
-    const boardId = this.state.activeBoardId
+    const boardId = options.boardId ?? this.state.activeBoardId
     const sessionId = this.state.sessionId ?? undefined
-    const snapshot = this.state.snapshot
+    const snapshot = boardId === this.state.activeBoardId ? this.state.snapshot : null
     const explicitBaseRev = options.baseRev
 
     const run = async (): Promise<PatchResult> => {

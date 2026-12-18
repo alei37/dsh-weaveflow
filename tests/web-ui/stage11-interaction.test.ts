@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { BoardSnapshot } from '@dsh-weaveflow/core/protocol'
 import { applyOptimistic } from '../../packages/web-ui/src/optimistic'
-import { nudgeLocalNodes, nudgeOps } from '../../packages/web-ui/src/useCanvasKeyboard'
+import { nudgeLocalNodes, nudgeOps, resolveNudgeBoard } from '../../packages/web-ui/src/useCanvasKeyboard'
 import { getPanMode, setPanMode, subscribePanMode, togglePanMode } from '../../packages/web-ui/src/canvas-prefs'
 import { reconnectPatch } from '../../packages/web-ui/src/flow'
 
@@ -151,5 +151,16 @@ describe('edge reconnect patch', () => {
     expect(reconnectPatch({ id: 'e:e1', source: 'n:a', target: 'n:b' }, { source: 'n:a', target: null })).toBeNull()
     expect(reconnectPatch({ id: 'e:e1', source: 'n:a', target: 'n:b' }, { source: 'g:g1', target: 'n:b' })).toBeNull()
     expect(reconnectPatch({ id: 'n:a', source: 'n:a', target: 'n:b' }, { source: 'n:a', target: 'n:c' })).toBeNull()
+  })
+})
+
+
+describe('nudge board capture (audit R2)', () => {
+  it('keeps the board the gesture started on', () => {
+    expect(resolveNudgeBoard('board-1', 'board-2')).toBe('board-1')
+    expect(resolveNudgeBoard(null, 'board-2')).toBe('board-2')
+    expect(resolveNudgeBoard('', 'board-2')).toBe('board-2')
+    expect(resolveNudgeBoard(null, null)).toBeNull()
+    expect(resolveNudgeBoard('', undefined)).toBeNull()
   })
 })

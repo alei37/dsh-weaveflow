@@ -194,42 +194,85 @@ export function useCanvasKeyboard(handlers: CanvasKeyboardHandlers): void {
 }
 
 /** Debounced nudge queue: immediate local move, one patch per quiet window. */
+/**
+ * A nudge must land on the board it was started on, never on the board the
+ * user switched to inside the 250 ms quiet window.
+ */
+export function resolveNudgeBoard(captured: string | null | undefined, current: string | null | undefined): string | null {
+  const target = typeof captured === 'string' && captured !== '' ? captured : current
+  return typeof target === 'string' && target !== '' ? target : null
+}
+
+interface PendingNudge {
+  dx: number
+  dy: number
+  boardId: string | null
+  snapshot: BoardSnapshot | null
+  selection: ReadonlySet<string>
+}
+
+const EMPTY_PENDING: PendingNudge = { dx: 0, dy: 0, boardId: null, snapshot: null, selection: new Set() }
+
 export function useNudgeQueue(options: {
   selectedRef: React.MutableRefObject<{ nodes: Set<string>; edges: Set<string> }>
   snapRef: React.MutableRefObject<BoardSnapshot>
+  /** Board currently displayed; captured on the first nudge of a batch. */
+  boardIdRef?: React.MutableRefObject<string | null>
   setNodes: React.Dispatch<React.SetStateAction<Node[]>>
-  commit: (ops: CanvasOp[]) => void
+  commit: (ops: CanvasOp[], boardId: string | null) => void
   delayMs?: number
 }) {
-  const { selectedRef, snapRef, setNodes, commit, delayMs = 250 } = options
-  const pending = useRef({ dx: 0, dy: 0 })
+  const { selectedRef, snapRef, boardIdRef, setNodes, commit, delayMs = 250 } = options
+  const pending = useRef<PendingNudge>({ ...EMPTY_PENDING })
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  // Keep the latest commit in a ref: callers usually pass an inline arrow, and
+  // an unstable dependency would re-create `flush` (and re-run the unmount
+  // effect) on every render, flushing and splitting the nudge batch.
+  const commitRef = useRef(commit)
+  commitRef.current = commit
 
   const flush = useCallback(() => {
     if (timer.current) {
       clearTimeout(timer.current)
       timer.current = null
     }
-    const { dx, dy } = pending.current
-    pending.current = { dx: 0, dy: 0 }
-    if (dx === 0 && dy === 0) return
-    const ops = nudgeOps(snapRef.current, selectedRef.current.nodes, dx, dy)
-    if (ops.length > 0) commit(ops)
-  }, [commit, selectedRef, snapRef])
+    const batch = pending.current
+    pending.current = { ...EMPTY_PENDING }
+    if (batch.dx === 0 && batch.dy === 0) return
+    const targetBoard = resolveNudgeBoard(batch.boardId, boardIdRef?.current ?? null)
+    if (!targetBoard) return
+    // Build the ops against the snapshot the gesture started on: after a board
+    // switch `snapRef.current` already points at the new board.
+    const snapshot = batch.snapshot ?? snapRef.current
+    const ops = nudgeOps(snapshot, batch.selection, batch.dx, batch.dy)
+    if (ops.length > 0) commitRef.current(ops, targetBoard)
+  }, [boardIdRef, snapRef])
 
   const nudge = useCallback(
     (dx: number, dy: number) => {
-      if (selectedRef.current.nodes.size === 0) return
-      pending.current = { dx: pending.current.dx + dx, dy: pending.current.dy + dy }
-      setNodes((prev) => nudgeLocalNodes(prev, selectedRef.current.nodes, dx, dy))
+      const selection = selectedRef.current.nodes
+      if (selection.size === 0) return
+      pending.current = {
+        dx: pending.current.dx + dx,
+        dy: pending.current.dy + dy,
+        // Freeze the gesture's origin on the first key press of the batch.
+        boardId: pending.current.boardId ?? boardIdRef?.current ?? null,
+        snapshot: pending.current.snapshot ?? snapRef.current,
+        selection: pending.current.boardId === null ? new Set(selection) : pending.current.selection,
+      }
+      setNodes((prev) => nudgeLocalNodes(prev, selection, dx, dy))
       if (timer.current) clearTimeout(timer.current)
       timer.current = setTimeout(flush, delayMs)
     },
-    [delayMs, flush, selectedRef, setNodes],
+    [boardIdRef, delayMs, flush, selectedRef, setNodes, snapRef],
   )
 
+  // Flush (not drop) on unmount so a nudge right before closing the panel still
+  // lands on its original board. A ref keeps this effect mount-only.
+  const flushRef = useRef(flush)
+  flushRef.current = flush
   useEffect(() => () => {
-    if (timer.current) clearTimeout(timer.current)
+    flushRef.current()
   }, [])
 
   return { nudge, flush }

@@ -30,3 +30,27 @@
 3. P2：`tests/e2e/perf-canvas.mjs` 的 DOM mutation 计数受「依赖链整体暗化」影响，不能直接当重渲染次数；考虑改为 React Profiler/装饰器引用命中的量化断言（`stage10` 已有引用稳定性单测）。
 4. P2：`CanvasBoard.tsx`（2647 行）、`CanvasPanel.tsx`、`store.ts`、`app.css` 均偏大，只在顺手改动时做边界清晰的小拆分。
 5. P2：窄侧栏下命令面板与回看条同时打开会互相遮挡，可让回看条在面板打开时自动收起。
+
+## Round 2 — 跨画板微调串板（P0，已修复）
+
+**证据（修复前）**
+- `packages/web-ui/src/CanvasBoard.tsx:1555-1560`：`useNudgeQueue({ commit: (ops) => void store.patch(ops) })`——flush 时 `store.patch` 只带 ops，目标画板由 `packages/web-ui/src/store.ts:588` 在**调用时**取 `state.activeBoardId`。
+- 方向键微调是「本地立即移动 + 250ms 后一次 patch」（`useCanvasKeyboard.ts:240-249`）。在这 250ms 内切换画板（实测 33–44ms 即可完成），flush 会把从**旧画板快照**算出的 `set_node_layout` 发到**新画板**；若两板存在同名 id（`a`/`n1` 很常见）就会静默移动新画板上的无关节点，无同名 id 则弹 `NOT_FOUND`——数据完整性问题（P0）。
+
+**修复**
+- `packages/web-ui/src/store.ts`：`PatchOptions.boardId?`，`patch()` 以 `options.boardId ?? activeBoardId` 为目标；`snapshot`/乐观更新/`scheduleRefresh` 仅在目标是当前画板时生效。
+- `packages/web-ui/src/useCanvasKeyboard.ts`：微调批次在**第一次按键**时冻结 `{ boardId, snapshot, selection }`，flush 用冻结快照构建 ops、把 board id 一并交给 `commit`；新增纯函数 `resolveNudgeBoard(captured, current)`。`flush` 用 ref 保存 `commit`/自身以保持引用稳定（否则每次渲染都会重跑卸载清理，把一次长按拆成多次 patch——本轮回归时被 `stage10` 冒烟当场抓到并已修复）。
+- `packages/web-ui/src/CanvasBoard.tsx`：渲染期维护 `nudgeBoardRef`，`commit: (ops, boardId) => store.patch(ops, boardId ? { boardId } : undefined)`。
+
+**实测**
+- CDP 真实 Host（两画板、节点同名 `a`）：选中 → ArrowRight → **33ms 内**切到「副画板」→ 900ms 后读盘：主画板 `x=101`、副画板 `x=100` 不变；抓到的 `/patch` 请求体 `board_id="main"`（5/5 PASS，0 console error）。
+- 回归：`stage10` 交互冒烟 8/8（含「5 次连按=1 个 rev、位移 5px」）、`stage9` 响应式 13/13、`drag-stability` PASS。
+- 门禁：888 tests / 59 files（+3）、`build` 成功、`verify 46/46`。
+
+**Backlog（更新）**
+1. P1：回看条在 480px 展开时约占 90px 画布顶部；建议条目 > 3 或容器 < 640px 时默认折叠。
+2. P2：预览行只打开审阅面板，不聚焦其影响节点。
+3. P2：性能基准的 DOM mutation 计数受依赖链暗化影响，不能当重渲染次数；考虑 Profiler 断言。
+4. P2：`CanvasBoard.tsx`/`CanvasPanel.tsx`/`store.ts`/`app.css` 偏大，只在顺手时小拆。
+5. P2：窄侧栏下命令面板与回看条同时打开会互相遮挡。
+6. P2：`useNudgeQueue` 的「冻结快照」可在极端场景下用旧 rev 覆盖期间的外部改动；当前 CAS 会以 CONFLICT 拒绝（安全），可考虑改为 delta 语义。

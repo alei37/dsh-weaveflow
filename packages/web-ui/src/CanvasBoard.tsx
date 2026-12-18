@@ -1552,11 +1552,16 @@ function FlowInner({
   }, [store, panel, state.showThumbs])
 
   // Immediate local arrow-key moves; one batched patch after ~250ms of quiet.
+  // The batch remembers its board so a board switch inside the quiet window
+  // cannot move nodes on the newly opened board.
+  const nudgeBoardRef = useRef<string | null>(null)
+  nudgeBoardRef.current = syncSnap?.board.id ?? null
   const nudgeQueue = useNudgeQueue({
     selectedRef: selectionRef,
     snapRef,
+    boardIdRef: nudgeBoardRef,
     setNodes,
-    commit: (ops) => void store.patch(ops),
+    commit: (ops, boardId) => void store.patch(ops, boardId ? { boardId } : undefined),
   })
   const nudgeSelection = nudgeQueue.nudge
 
