@@ -1,0 +1,331 @@
+/* Stage 3.1 — current push frontier: card next_action strip, list inline
+ * create row and per-row owner quick switch. Tokens only (light/dark safe);
+ * scoped to `.cc-card-next`, `.cc-list-create*`, `.cc-list-owner-*` and the
+ * attention-popover review/frontier accents so nothing else shifts. */
+
+/* ------------------------ card next_action strip ------------------------ */
+/* Same slot / height / typography as `.cc-card-reason`, but info-tinted and
+ * quieter: this is guidance for ready/running work, not an error. */
+.cc-card-next {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex: 0 0 auto;
+  min-width: 0;
+  height: 20px;
+  margin-top: 4px;
+  padding: 0 7px;
+  overflow: hidden;
+  border: 1px solid var(--cc-info-line, var(--cc-hairline));
+  border-radius: var(--cc-r-xs);
+  background: var(--cc-info-soft, var(--cc-surface-2));
+  color: color-mix(in srgb, var(--cc-info, var(--cc-text-2)) 74%, var(--cc-text) 26%);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1;
+}
+.cc-card-next .cc-card-reason-dot {
+  background: var(--cc-info, var(--cc-text-3));
+}
+/* Reserve the strip's 24px slot out of the clamped summary so showing it never
+ * changes the card geometry (no layout jump). */
+.cc-card-has-next .cc-card-summary {
+  -webkit-line-clamp: 1;
+  max-height: 18px;
+}
+/* Far-zoom LOD mirrors the reason bar: overview stays calm. */
+.cc-flow-wrap.cc-flow-lod-far .cc-card-next {
+  display: none !important;
+}
+
+/* ------------------- attention popover (plain review) ------------------- */
+.cc-attention-review .cc-attention-item-kind {
+  background: var(--cc-info-soft);
+  color: var(--cc-info);
+}
+.cc-attention-action-frontier {
+  border-color: var(--cc-info-line);
+  background: var(--cc-info-soft);
+  color: var(--cc-info);
+}
+.cc-attention-action-frontier:hover:not(:disabled) {
+  border-color: var(--cc-info);
+  background: color-mix(in srgb, var(--cc-info) 18%, transparent);
+}
+
+/* ---------------------- list view inline create row --------------------- */
+.cc-list-create {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+  width: 100%;
+  max-width: 920px;
+  min-width: 0;
+  margin: 0 auto;
+  padding: 8px 9px;
+  border: 1px dashed var(--cc-border);
+  border-radius: 12px;
+  background: var(--cc-surface-2);
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.cc-list-create:focus-within {
+  border-color: var(--cc-brand-line);
+  background: var(--cc-card-bg);
+}
+.cc-list-create-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 30px;
+  padding: 0 9px;
+  border: 1px solid var(--cc-border);
+  border-radius: 8px;
+  background: var(--cc-bg);
+  color: var(--cc-text);
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.3;
+  outline: none;
+}
+.cc-list-create-input::placeholder {
+  color: var(--cc-text-3);
+}
+.cc-list-create-input:focus {
+  border-color: var(--cc-brand);
+  box-shadow: 0 0 0 2px var(--cc-brand-ring);
+}
+.cc-list-create-group {
+  flex: 0 0 auto;
+  width: 110px;
+  min-width: 0;
+  height: 30px;
+  padding: 0 6px;
+  border: 1px solid var(--cc-border);
+  border-radius: 8px;
+  background: var(--cc-bg);
+  color: var(--cc-text-2);
+  font-family: inherit;
+  font-size: 11px;
+  line-height: 1.3;
+  cursor: pointer;
+}
+.cc-list-create-group:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+.cc-list-create-submit {
+  flex: 0 0 auto;
+  height: 30px;
+  padding: 0 10px;
+  white-space: nowrap;
+}
+
+/* ---------------------- list row owner quick switch --------------------- */
+.cc-list-owner-switch {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+}
+.cc-list-owner-select {
+  max-width: 132px;
+  min-width: 0;
+  height: 18px;
+  padding: 0 4px;
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--cc-signal-color, var(--cc-brand)) 22%, transparent);
+  border-radius: var(--cc-r-pill);
+  background: color-mix(in srgb, var(--cc-signal-color, var(--cc-brand)) 11%, transparent);
+  color: var(--cc-signal-color, var(--cc-text-2));
+  font-family: inherit;
+  font-size: 9.5px;
+  font-weight: 600;
+  line-height: 1;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.cc-list-owner-select:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--cc-signal-color, var(--cc-brand)) 48%, transparent);
+}
+.cc-list-owner-select:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--cc-brand) 62%, transparent);
+  outline-offset: 1px;
+}
+.cc-list-owner-select:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+/* ---------------------------- narrow sidebar ---------------------------- */
+@container cc-canvas (max-width: 480px) {
+  .cc-list-create {
+    gap: 4px;
+    padding: 7px 7px;
+  }
+  .cc-list-create-group {
+    width: 92px;
+  }
+  .cc-list-create-submit {
+    padding: 0 8px;
+  }
+  .cc-list-owner-select {
+    max-width: 104px;
+  }
+}
+/* ------------------- gate reject modal (Stage 1.1) ---------------------- */
+.cc-gate-reject {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  min-width: 0;
+}
+.cc-gate-reject .cc-field {
+  position: relative;
+}
+.cc-gate-reject-comment {
+  width: 100%;
+  min-height: 64px;
+  max-height: 132px;
+  padding: 7px 9px 18px;
+  border: 1px solid var(--cc-border);
+  border-radius: 9px;
+  background: var(--cc-bg);
+  color: var(--cc-text);
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.5;
+  resize: vertical;
+  outline: none;
+}
+.cc-gate-reject-comment:focus {
+  border-color: var(--cc-brand);
+  box-shadow: 0 0 0 2px var(--cc-brand-ring);
+}
+.cc-gate-reject-count {
+  position: absolute;
+  right: 8px;
+  bottom: 5px;
+  color: var(--cc-text-3);
+  font-size: 9.5px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  pointer-events: none;
+}
+.cc-gate-reject-opt {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--cc-text-2);
+  font-size: 11.5px;
+  line-height: 1.4;
+  cursor: pointer;
+}
+.cc-gate-reject-opt input {
+  flex: 0 0 auto;
+  margin: 0;
+  accent-color: var(--cc-brand);
+}
+.cc-gate-reject-hint {
+  display: flex;
+  align-items: flex-start;
+  gap: 5px;
+  min-width: 0;
+  padding: 7px 9px;
+  border: 1px solid var(--cc-info-line);
+  border-radius: 9px;
+  background: var(--cc-info-soft);
+  color: color-mix(in srgb, var(--cc-info) 78%, var(--cc-text) 22%);
+  font-size: 11px;
+  line-height: 1.5;
+  word-break: break-word;
+}
+.cc-gate-reject-hint-off {
+  border-color: var(--cc-border);
+  background: var(--cc-surface-2);
+  color: var(--cc-text-2);
+}
+.cc-gate-reject-submit {
+  min-width: 74px;
+}
+
+/* ------------- create-board modal: AI workflow mode (3.3) --------------- */
+.cc-create-ai {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+  padding: 9px 10px;
+  border: 1px dashed var(--cc-border);
+  border-radius: 11px;
+  background: var(--cc-surface-2);
+}
+.cc-create-ai-hint {
+  color: var(--cc-text-2);
+  font-size: 11px;
+  line-height: 1.55;
+  word-break: break-word;
+}
+.cc-create-ai-hint code {
+  padding: 0 4px;
+  border-radius: 4px;
+  background: var(--cc-surface-3);
+  color: var(--cc-text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 10.5px;
+}
+.cc-create-ai-stages {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  min-width: 0;
+}
+.cc-create-ai-stage {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 21px;
+  padding: 0 8px;
+  border: 1px solid var(--cc-brand-line);
+  border-radius: var(--cc-r-pill);
+  background: var(--cc-brand-soft);
+  color: var(--cc-brand);
+  font-size: 10.5px;
+  font-weight: 650;
+  line-height: 1;
+  white-space: nowrap;
+}
+.cc-create-ai-arrow {
+  color: var(--cc-text-3);
+  font-weight: 500;
+}
+.cc-create-ai-fallback {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.cc-create-ai-textarea {
+  width: 100%;
+  min-height: 84px;
+  padding: 7px 9px;
+  border: 1px solid var(--cc-border);
+  border-radius: 9px;
+  background: var(--cc-bg);
+  color: var(--cc-text-2);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 10.5px;
+  line-height: 1.5;
+  resize: vertical;
+  outline: none;
+}
+.cc-create-ai-textarea:focus {
+  border-color: var(--cc-brand);
+  box-shadow: 0 0 0 2px var(--cc-brand-ring);
+}
+.cc-create-ai-insert {
+  white-space: nowrap;
+}

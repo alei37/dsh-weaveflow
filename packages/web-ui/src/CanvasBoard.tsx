@@ -563,15 +563,8 @@ function FlowInner({ store, state, panel, ghostPreview, proposalPreview, snapsho
           void store.patch([{ op: 'gate_decision', node_id: nodeId, decision: 'approve' }], { successToast: '审批门已通过' })
           return
         }
-        panel.confirm({
-          title: `驳回审批门「${node.title || nodeId}」？`,
-          message: '驳回将记录审批结论并通知相关会话。',
-          confirmLabel: '驳回',
-          danger: true,
-          run: async () => {
-            await store.patch([{ op: 'gate_decision', node_id: nodeId, decision: 'reject' }])
-          },
-        })
+        // Reject opens the dedicated modal (comment + loop_back re-activation preview).
+        panel.openGateReject(nodeId)
       },
       beginInteraction: () => {
         interactingRef.current = true
@@ -2306,16 +2299,7 @@ function FlowInner({ store, state, panel, ghostPreview, proposalPreview, snapsho
                       type="button"
                       className="cc-btn cc-btn-sm cc-btn-danger-ghost"
                       onClick={() => {
-                        const nodeId = singleCard.id
-                        panel.confirm({
-                          title: `驳回审批门「${singleCard.title}」？`,
-                          message: '驳回将记录审批结论并通知相关会话。',
-                          confirmLabel: '驳回',
-                          danger: true,
-                          run: async () => {
-                            await store.patch([{ op: 'gate_decision', node_id: nodeId, decision: 'reject' }])
-                          },
-                        })
+                        panel.openGateReject(singleCard.id)
                       }}
                     >
                       <IconX size={13} />

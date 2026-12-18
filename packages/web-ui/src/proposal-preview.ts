@@ -642,8 +642,23 @@ export function buildProposalPreview(
           if (summary) {
             summary.status = op.decision === 'approve' ? 'done' : 'blocked'
             summary.has_directives = true
+            if (op.decision === 'reject') {
+              summary.blocker_reason = (typeof op.comment === 'string' && op.comment.trim())
+                || '审批被驳回，请按评审意见返工后重新提交'
+            }
           }
           touchNode(op.node_id)
+          // A rejected gate re-opens its `loop_back` targets (core default), so
+          // the ghost preview shows them as ready and affected.
+          if (op.decision === 'reject' && op.reopen_loop_back !== false) {
+            for (const edge of graph.edges ?? []) {
+              if (edge.from !== op.node_id || edge.edge_type !== 'loop_back') continue
+              const target = summaries.get(edge.to)
+              if (!target) continue
+              target.status = 'ready'
+              touchNode(edge.to)
+            }
+          }
           break
         }
         case 'relink_source': {

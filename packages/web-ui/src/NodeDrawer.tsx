@@ -379,12 +379,14 @@ export interface NodeDrawerProps {
   onOpenPreview: (previewId: string) => void
   onOpenProposals: () => void
   onSwitchBoard: (boardId: string) => void
+  /** Open the dedicated gate reject modal (comment + loop_back preview). */
+  onGateReject: (nodeId: string) => void
   onConfirm: (request: { title: string; message?: string; confirmLabel?: string; cancelLabel?: string; danger?: boolean; run: () => void | Promise<void> }) => void
   onNotify: (text: string, kind?: ToastKind) => void
 }
 
 export function NodeDrawer(props: NodeDrawerProps) {
-  const { store, snapshot, nodeId, onClose, onConfirm, onNotify } = props
+  const { store, snapshot, nodeId, onClose, onConfirm, onNotify, onGateReject } = props
   const workspaceKey = snapshot.workspaceKey
   const summary = useMemo(() => snapshot.nodes.find((n) => n.id === nodeId), [snapshot.nodes, nodeId])
 
@@ -531,15 +533,7 @@ export function NodeDrawer(props: NodeDrawerProps) {
       void store.patch([{ op: 'gate_decision', node_id: nodeId, decision }], { successToast: '审批门已通过' })
       return
     }
-    onConfirm({
-      title: `驳回审批门「${summary.title}」？`,
-      message: '驳回将记录审批结论并通知相关会话。',
-      confirmLabel: '驳回',
-      danger: true,
-      run: async () => {
-        await store.patch([{ op: 'gate_decision', node_id: nodeId, decision }])
-      },
-    })
+    onGateReject(nodeId)
   }
 
   const confirmDelete = () => {

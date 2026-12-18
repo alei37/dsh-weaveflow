@@ -30,6 +30,7 @@ import { SafeImage } from './ui'
 import {
   isGateWaitingReview,
   nodeReason,
+  nodeNextAction,
   ownerMicroBadge,
 } from './collab'
 import { NodeStatusMenu } from './NodeStatusMenu'
@@ -120,6 +121,7 @@ export const CardNode = memo(function CardNode(props: NodeProps) {
   const alertCount = data.alertCount ?? 0
   const showSignals = Boolean(ownerMicro) || outputCount > 0 || alertCount > 0
   const reason = data.reason ?? nodeReason(node as any)
+  const nextAction = nodeNextAction(node as any)
   const showSummary = Boolean(node.summary?.trim()) && !(reason && reason.source === 'summary')
 
   return (
@@ -133,6 +135,7 @@ export const CardNode = memo(function CardNode(props: NodeProps) {
         isMissing && 'cc-card-missing',
         isDegraded && 'cc-card-degraded',
         reason && 'cc-card-has-reason',
+        nextAction && 'cc-card-has-next',
         data.running && 'cc-card-running',
         props.selected && 'cc-card-selected',
       )}
@@ -247,6 +250,17 @@ export const CardNode = memo(function CardNode(props: NodeProps) {
             >
               <span className="cc-card-reason-dot" aria-hidden="true" />
               <span className="cc-card-reason-text">{reason.text}</span>
+            </div>
+          ) : null}
+
+          {nextAction ? (
+            <div
+              className="cc-card-next"
+              title={nextAction}
+              data-next-action="1"
+            >
+              <span className="cc-card-reason-dot" aria-hidden="true" />
+              <span className="cc-card-reason-text">{nextAction}</span>
             </div>
           ) : null}
 

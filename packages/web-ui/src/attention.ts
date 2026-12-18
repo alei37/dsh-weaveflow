@@ -3,12 +3,13 @@
  *
  * Pure: no React, no DOM, no Node builtins. The summary is derived only from
  * the board snapshot so the topbar badge updates live with SSE refreshes:
- *   - gates:     waiting_review gate nodes (need a human approve/reject)
+ *   - gates:     waiting_review nodes (gates need approve/reject; ordinary
+ *                step/artifact nodes need review) — same set as BRIEFING.md
  *   - issues:    blocked / failed nodes
  *   - proposals: pending proposals of the current board (newest first)
  *   - previews:  pending previews of the current board (newest first)
  */
-import { statusLabel } from '@dsh-weaveflow/core/protocol'
+import { kindLabel, statusLabel } from '@dsh-weaveflow/core/protocol'
 import type { BoardSnapshot, NodeSummary, Preview, ProposalSummary } from '@dsh-weaveflow/core/protocol'
 
 export interface AttentionCounts {
@@ -37,6 +38,16 @@ export function isAttentionGate(node: NodeSummary | null | undefined): boolean {
   return Boolean(node && node.kind === 'gate' && node.status === 'waiting_review')
 }
 
+/**
+ * Any node waiting for review: gates are approved/rejected, while ordinary
+ * `step` / `artifact` nodes are simply reviewed. `BRIEFING.md`,
+ * `canvas_read(view="briefing")` and the attention panel all use this set so a
+ * non-gate `waiting_review` node never goes missing.
+ */
+export function isAttentionReview(node: NodeSummary | null | undefined): boolean {
+  return Boolean(node && node.status === 'waiting_review')
+}
+
 /** A blocked or failed node. */
 export function isAttentionIssue(node: NodeSummary | null | undefined): boolean {
   return Boolean(node && (node.status === 'blocked' || node.status === 'failed'))
@@ -47,6 +58,16 @@ export function attentionGateModeLabel(mode?: string | null): string {
   if (!mode || mode === 'human') return '人工审批'
   if (mode.startsWith('role:')) return `@${mode.slice(5)} 审批`
   return mode
+}
+
+/**
+ * Row meta label for a `waiting_review` node: `审批门：人工审批`,
+ * `审批门：@qc 审批` for gates, `节点待评审（步骤）` for other kinds.
+ */
+export function attentionReviewLabel(node: NodeSummary | null | undefined): string {
+  if (!node) return ''
+  if (node.kind === 'gate') return `审批门：${attentionGateModeLabel(node.gate_mode)}`
+  return `节点待评审（${kindLabel(node.kind)}）`
 }
 
 function oneLineText(value: unknown): string {
@@ -101,7 +122,7 @@ export function buildAttentionSummary(snapshot: BoardSnapshot | null | undefined
   const issues: NodeSummary[] = []
   for (const node of snapshot.nodes ?? []) {
     if (!node) continue
-    if (isAttentionGate(node)) gates.push(node)
+    if (isAttentionReview(node)) gates.push(node)
     else if (isAttentionIssue(node)) issues.push(node)
   }
   const boardId = boardIdOf(snapshot)

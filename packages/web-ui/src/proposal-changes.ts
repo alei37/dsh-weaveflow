@@ -834,14 +834,27 @@ function describeAppendDirective(op: Extract<CanvasOp, { op: 'append_directive' 
 }
 
 function describeGateDecision(op: Extract<CanvasOp, { op: 'gate_decision' }>, ctx: DescribeContext): Omit<ProposalChangeItem, 'index' | 'op'> {
-  const decision = op.decision === 'approve' ? '审批通过' : '审批驳回'
+  const approved = op.decision === 'approve'
+  const decision = approved ? '审批通过' : '审批驳回'
+  const reopen = !approved && op.reopen_loop_back !== false
+  const loopBackIds: string[] = []
+  if (reopen) {
+    for (const edge of ctx.edgesById.values()) {
+      if (edge && edge.from === op.node_id && edge.edge_type === 'loop_back' && !loopBackIds.includes(edge.to)) {
+        loopBackIds.push(edge.to)
+      }
+    }
+  }
+  const loopBackText = loopBackIds.length > 0
+    ? ` · 回退节点${loopBackIds.map((id) => `「${nodeTitle(ctx, id)}」`).join('、')}重新就绪`
+    : ''
   return {
     target: 'node',
     action: 'update',
     label: `审批门「${nodeTitle(ctx, op.node_id)}」`,
-    detail: `${decision}${op.comment ? ` · 意见${quoted(op.comment, 24)}` : ''}`,
-    nodeIds: [op.node_id],
-    changedFields: ['status'],
+    detail: `${decision}${op.comment ? ` · 意见${quoted(op.comment, 24)}` : ''}${loopBackText}`,
+    nodeIds: [op.node_id, ...loopBackIds],
+    changedFields: approved ? ['status'] : ['status', 'blocker_reason', ...(loopBackIds.length > 0 ? ['next_action'] : [])],
   }
 }
 

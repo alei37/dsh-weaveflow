@@ -48,13 +48,19 @@ import {
   resolveRoleSelection,
   roleChipLabel,
   roleOptions,
-  ruleEnabled,
   ruleToggleToast,
   sessionDisplayTitle,
   sessionPermissions,
   sessionTitleFor,
   type AutomationRuleWithEnabled,
 } from './collab-settings'
+import { AutomationRulesEditor, type AutomationRuleSession } from './AutomationRulesEditor'
+import {
+  AUTOMATION_RULES_MAX,
+  appendRules,
+  automationWithRules,
+  removeRule,
+} from './automation-presets'
 import {
   getAcl,
   postAcl,
@@ -195,6 +201,14 @@ export function CollabSettingsModal({
     })
   }, [aclState, acl, autoGrants, roles, roleChoice, sessionId])
 
+  const automationSessions = useMemo<AutomationRuleSession[]>(() => {
+    return orderSessions(aclState?.sessions ?? [], sessionId).map((session) => ({
+      id: session.sessionId,
+      title: sessionDisplayTitle(session),
+      isCurrent: isCurrentSession(session, sessionId),
+    }))
+  }, [aclState, sessionId])
+
   const automationView = useMemo(() => asAutomationView(snapshot.graph.automation), [snapshot.graph.automation])
   const autoAdvance = autoAdvanceEnabled(snapshot.graph.automation)
   const rules = (automationView?.rules ?? []) as AutomationRuleWithEnabled[]
@@ -309,6 +323,70 @@ export function CollabSettingsModal({
       else busyRef.current = null
     }
   }
+
+  const addAutomationRules = useCallback(
+    async (incoming: AutomationRuleWithEnabled[]): Promise<boolean> => {
+      if (busyRef.current) return false
+      setBusyKey('automation:add')
+      try {
+        const automation = snapshot.graph.automation
+        const existing = (automation?.rules ?? []) as AutomationRuleWithEnabled[]
+        const appended = appendRules(existing, incoming, { max: AUTOMATION_RULES_MAX })
+        if (appended.added === 0) {
+          pushToast(
+            appended.duplicates > 0 ? '这些规则已存在，未重复添加' : '没有可添加的规则',
+            'info',
+          )
+          return false
+        }
+        const result = await store.patch(
+          [{ op: 'set_automation', automation: automationWithRules(automation, appended.rules) }],
+          { successToast: `已添加 ${appended.added} 条自动化规则` },
+        )
+        if (appended.capped) {
+          pushToast(`规则已达 ${AUTOMATION_RULES_MAX} 条上限，仅添加 ${appended.added} 条`, 'warning')
+        }
+        return result?.ok !== false
+      } catch (error) {
+        pushToast(`添加自动化规则失败：${errorMessage(error)}`, 'error')
+        return false
+      } finally {
+        if (mountedRef.current) setBusyKey(null)
+        else busyRef.current = null
+      }
+    },
+    [snapshot.graph.automation, store, setBusyKey],
+  )
+
+  const removeAutomationRule = useCallback(
+    async (index: number): Promise<boolean> => {
+      if (busyRef.current) return false
+      const automation = snapshot.graph.automation
+      const currentRules = (automation?.rules ?? []) as AutomationRuleWithEnabled[]
+      const target = currentRules[index]
+      if (!target) return false
+      setBusyKey(`delete:${index}`)
+      try {
+        const result = await store.patch(
+          [
+            {
+              op: 'set_automation',
+              automation: automationWithRules(automation, removeRule(currentRules, index)),
+            },
+          ],
+          { successToast: `已删除自动化规则：${target.on}` },
+        )
+        return result?.ok !== false
+      } catch (error) {
+        pushToast(`删除自动化规则失败：${errorMessage(error)}`, 'error')
+        return false
+      } finally {
+        if (mountedRef.current) setBusyKey(null)
+        else busyRef.current = null
+      }
+    },
+    [snapshot.graph.automation, store, setBusyKey],
+  )
 
   const locked = busy !== null
 
@@ -707,49 +785,15 @@ export function CollabSettingsModal({
             </button>
           </div>
 
-          {rules.length === 0 ? (
-            <div className="cc-settings-hint">
-              尚无自动化规则；可在 BOARD.md workflow-graph 的 automation.rules 或 AI canvas_patch 中配置（如 status ==
-              'failed' → notify）。
-            </div>
-          ) : (
-            <div className="cc-settings-rules">
-              {rules.map((rule, index) => {
-                const enabled = ruleEnabled(rule)
-                const key = `rule:${index}`
-                const notify = Array.isArray(rule.notify) ? rule.notify : []
-                return (
-                  <div
-                    key={`${rule.on}-${index}`}
-                    className={cn('cc-settings-rule', !enabled && 'cc-settings-rule-off')}
-                  >
-                    <div className="cc-settings-rule-main">
-                      <code className="cc-settings-rule-code" title={rule.on}>
-                        {rule.on}
-                      </code>
-                      <span className="cc-settings-rule-notify" title={notify.join('、')}>
-                        通知：{notify.length > 0 ? notify.map((id) => shortId(id, 14)).join('、') : '—'}
-                      </span>
-                    </div>
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={enabled}
-                      aria-label={`启用规则 ${rule.on}`}
-                      title={enabled ? '点击暂停该规则' : '点击启用该规则'}
-                      className={cn('cc-settings-switch', enabled && 'cc-settings-switch-on')}
-                      disabled={locked}
-                      onClick={() => void toggleRule(index)}
-                    >
-                      <span className="cc-settings-switch-thumb">
-                        {busy === key ? <Spinner size={9} /> : null}
-                      </span>
-                    </button>
-                  </div>
-                )
-              })}
-            </div>
-          )}
+          <AutomationRulesEditor
+            rules={rules}
+            sessions={automationSessions}
+            busy={busy}
+            maxRules={AUTOMATION_RULES_MAX}
+            onAddRules={addAutomationRules}
+            onRemoveRule={removeAutomationRule}
+            onToggleRule={(index) => void toggleRule(index)}
+          />
         </div>
       </section>
     </Modal>

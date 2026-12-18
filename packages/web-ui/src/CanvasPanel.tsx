@@ -17,6 +17,8 @@ import {
 } from '@dsh-weaveflow/core/protocol'
 import { NodeDrawer } from './NodeDrawer'
 import { CanvasListView } from './CanvasListView'
+import { GateRejectModal } from './GateRejectModal'
+import { buildNewNodeOp } from './list-actions'
 import { CanvasTopbar } from './CanvasTopbar'
 import { buildAttentionSummary } from './attention'
 import {
@@ -153,6 +155,8 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
   const [proposalPreviewId, setProposalPreviewId] = useState<string | null>(null)
   const [previewSheet, setPreviewSheet] = useState<{ previewId: string } | null>(null)
   const [confirmRequest, setConfirmRequest] = useState<ConfirmRequest | null>(null)
+  /** Gate id whose reject modal is open (Stage 1.1). */
+  const [gateRejectNodeId, setGateRejectNodeId] = useState<string | null>(null)
   const [createOpen, setCreateOpen] = useState(false)
   const [renameBoardId, setRenameBoardId] = useState<string | null>(null)
   const [linkPicker, setLinkPicker] = useState<LinkPickerState | null>(null)
@@ -355,6 +359,7 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
     const toast = (text: string, kind?: ToastKind) => pushToast(text, kind ?? 'info')
     return {
       openDrawer: (nodeId) => setDrawerNodeId(nodeId),
+      openGateReject: (nodeId) => setGateRejectNodeId(nodeId),
       openSvgEditor: (nodeId, outputId, path) => openSvgEditor(nodeId, { id: outputId, path }),
       closeDrawer: () => setDrawerNodeId(null),
       closeDrawerFor: (ids) => setDrawerNodeId((prev) => (prev && ids.includes(prev) ? null : prev)),
@@ -557,15 +562,8 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
         })
         return
       }
-      setConfirmRequest({
-        title: `驳回审批门「${node.title || nodeId}」？`,
-        message: '驳回将记录审批结论并通知相关会话。',
-        confirmLabel: '驳回',
-        danger: true,
-        run: async () => {
-          await store.patch([{ op: 'gate_decision', node_id: nodeId, decision: 'reject' }])
-        },
-      })
+      // Reject goes through the dedicated modal (comment + loop_back preview).
+      setGateRejectNodeId(nodeId)
     },
     [store],
   )
@@ -591,6 +589,27 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
       })
     },
     [panelApi],
+  )
+
+  /** Inline create row in the list view: one `add_node` patch, clear on success. */
+  const createNodeFromList = useCallback(
+    async (title: string, groupId: string | null): Promise<boolean> => {
+      const op = buildNewNodeOp(snapRef.current, title, groupId)
+      if (!op) return false
+      const result = await store.patch([op], { successToast: '节点已创建' })
+      return Boolean(result?.ok && result.applied)
+    },
+    [store],
+  )
+
+  /** Per-row owner quick switch: a single `update_node` patch (`null` clears). */
+  const setOwnerFromList = useCallback(
+    (nodeId: string, ownerSession: string | null) => {
+      void store.patch([{ op: 'update_node', node_id: nodeId, patch: { owner_session: ownerSession } }], {
+        successToast: ownerSession ? '负责人已更新' : '已清除负责人',
+      })
+    },
+    [store],
   )
 
   const activateProposalPreview = useCallback((proposal: ProposalSummary) => {
@@ -968,6 +987,8 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
 
   /* ------------------------------- render ------------------------------ */
 
+  const gateRejectNode = gateRejectNodeId ? (snap?.nodes.find((item) => item.id === gateRejectNodeId) ?? null) : null
+
   return (
     <div className="cc-root cc-panel" data-session-id={sessionId} data-cc-theme={themeMode}>
       <CanvasTopbar
@@ -1153,11 +1174,14 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
                 snapshot={snap}
                 filterMatch={filterMatch}
                 query={searchQuery}
+                sessions={state.sessions}
                 onOpenNode={(nodeId) => setDrawerNodeId(nodeId)}
                 onLocateNode={locateFromList}
                 onGateDecision={gateDecisionFromList}
                 onQuickStatus={quickStatusFromList}
                 onAssignNode={assignNodeFromList}
+                onCreateNode={createNodeFromList}
+                onSetOwner={setOwnerFromList}
                 onClearQuery={() => {
                   setSearchQuery('')
                   setSearchIndex(0)
@@ -1205,6 +1229,7 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
                 onOpenPreview={(previewId) => panelApi.openPreviewReview(previewId)}
                 onOpenProposals={() => panelApi.openProposals('proposals')}
                 onSwitchBoard={(targetBoardId) => panelApi.switchBoard(targetBoardId)}
+                onGateReject={(gateId) => setGateRejectNodeId(gateId)}
                 onConfirm={(request) => panelApi.confirm(request)}
                 onNotify={(text, kind) => panelApi.toast(text, kind)}
               />
@@ -1289,6 +1314,17 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
       ) : null}
 
       {confirmRequest ? <ConfirmDialog request={confirmRequest} onClose={() => setConfirmRequest(null)} /> : null}
+
+      {gateRejectNode && snap ? (
+        <GateRejectModal
+          key={gateRejectNode.id}
+          node={gateRejectNode}
+          snapshot={snap}
+          onClose={() => setGateRejectNodeId(null)}
+          onSubmit={(op) => store.patch([op])}
+          onToast={(text, kind) => pushToast(text, kind ?? 'info')}
+        />
+      ) : null}
 
       {svgEdit && snap ? (
         <SvgEditorModal

@@ -1,9 +1,16 @@
 /** Lightweight list / overview view sharing board filter and search state. */
 import React from 'react'
-import { kindLabel, statusLabel, type BoardSnapshot, type NodeStatus } from '@dsh-weaveflow/core/protocol'
+import {
+  kindLabel,
+  statusLabel,
+  type BoardSnapshot,
+  type NodeStatus,
+  type SessionInfo,
+} from '@dsh-weaveflow/core/protocol'
 import {
   IconCheck,
   IconJump,
+  IconPlus,
   IconProposals,
   IconX,
   KindGlyph,
@@ -17,12 +24,15 @@ import {
   type ListItem,
   type ListSection,
 } from './collab'
-import { cn, truncate } from './util'
+import { canWriteTopology, nodeOwnerOptions, shouldSubmitOnEnter } from './list-actions'
+import { cn, ownerColor, truncate } from './util'
 
 export interface CanvasListViewProps {
   snapshot: BoardSnapshot
   filterMatch: FilterMatch
   query: string
+  /** Workspace sessions offered by the per-row owner quick switch. */
+  sessions?: SessionInfo[]
   onOpenNode: (nodeId: string) => void
   onLocateNode: (nodeId: string) => void
   onGateDecision: (nodeId: string, decision: 'approve' | 'reject') => void
@@ -31,24 +41,133 @@ export interface CanvasListViewProps {
   onQuickStatus?: (nodeId: string, status: NodeStatus) => void
   /** Open the assign popover for a list row ("让 AI 处理"). */
   onAssignNode?: (nodeId: string) => void
+  /**
+   * Create a node from the inline create row. Receives the trimmed title and
+   * the selected group id (`null` = 未分组); returning `false` keeps the draft.
+   */
+  onCreateNode?: (title: string, groupId: string | null) => void | boolean | Promise<void | boolean>
+  /** Quick owner switch from a list row; `null` clears the owner. */
+  onSetOwner?: (nodeId: string, ownerSession: string | null) => void
+}
+
+/* ------------------------- inline create row -------------------------- */
+
+function CreateRow({
+  groups,
+  canCreate,
+  onCreate,
+}: {
+  groups: BoardSnapshot['layout']['groups']
+  canCreate: boolean
+  onCreate: (title: string, groupId: string | null) => void | boolean | Promise<void | boolean>
+}) {
+  const [title, setTitle] = React.useState('')
+  const [groupId, setGroupId] = React.useState('')
+  const [busy, setBusy] = React.useState(false)
+  const trimmed = title.trim()
+
+  const submit = async () => {
+    if (!trimmed || busy || !canCreate) return
+    setBusy(true)
+    try {
+      const result = await onCreate(trimmed, groupId || null)
+      if (result !== false) {
+        setTitle('')
+      }
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <form
+      className="cc-list-create"
+      aria-label="新建节点"
+      onSubmit={(event) => {
+        event.preventDefault()
+        void submit()
+      }}
+    >
+      <input
+        className="cc-list-create-input"
+        value={title}
+        onChange={(event) => setTitle(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key === 'Escape') {
+            event.preventDefault()
+            setTitle('')
+            return
+          }
+          if (event.key === 'Enter') {
+            // Always swallow the browser's implicit form submit: while an IME
+            // composition is active Enter confirms the candidate, not the node.
+            event.preventDefault()
+            if (shouldSubmitOnEnter(event)) void submit()
+          }
+        }}
+        placeholder="新建节点标题，回车创建"
+        aria-label="新建节点标题"
+        disabled={!canCreate}
+        title={canCreate ? undefined : '只读会话：缺少拓扑修改权限'}
+        spellCheck={false}
+      />
+      <select
+        className="cc-list-create-group"
+        value={groupId}
+        onChange={(event) => setGroupId(event.target.value)}
+        aria-label="选择分组"
+        disabled={!canCreate}
+        title="新节点放入哪个分组（默认未分组）"
+      >
+        <option value="">未分组</option>
+        {groups.map((group) => (
+          <option key={group.id} value={group.id}>
+            {group.label || group.id}
+          </option>
+        ))}
+      </select>
+      <button
+        type="submit"
+        className="cc-btn cc-btn-sm cc-btn-primary cc-list-create-submit"
+        disabled={!canCreate || !trimmed || busy}
+        title={canCreate ? '创建节点（回车）' : '只读会话：缺少拓扑修改权限'}
+      >
+        <IconPlus size={12} />
+        新建节点
+      </button>
+    </form>
+  )
 }
 
 function ListRow({
   item,
+  sessions,
+  readOnly,
   onOpen,
   onLocate,
   onGateDecision,
   onQuickStatus,
   onAssignNode,
+  onSetOwner,
 }: {
   item: ListItem
+  sessions: SessionInfo[]
+  readOnly: boolean
   onOpen: () => void
   onLocate: () => void
   onGateDecision: (decision: 'approve' | 'reject') => void
   onQuickStatus: (status: NodeStatus) => void
   onAssignNode: () => void
+  onSetOwner: (ownerSession: string | null) => void
 }) {
   const owner = ownerMicroBadge({ owner_session: item.owner_session, owner_role: item.owner_role })
+  const ownerOptions = nodeOwnerOptions(sessions, item.owner_session)
+  const ownerLocked = item.frozen || readOnly
+  const ownerTitle = item.frozen
+    ? '节点已冻结，无法修改负责人'
+    : readOnly
+      ? '只读会话：缺少拓扑修改权限'
+      : `负责人：${owner?.title.replace(/^负责人：/, '') ?? '未分配'}（可快速切换）`
   const onKeyDown = (event: React.KeyboardEvent<HTMLElement>) => {
     if (event.target !== event.currentTarget) return
     if (event.key === 'Enter' || event.key === ' ') {
@@ -94,15 +213,39 @@ function ListRow({
         />
       </div>
       <div className="cc-list-item-meta">
-        {owner ? (
+        {item.owner_role && owner ? (
           <span
             className="cc-list-owner"
-            style={{ '--cc-signal-color': item.owner_role ? 'var(--cc-brand)' : undefined } as React.CSSProperties}
+            style={{ '--cc-signal-color': ownerColor(item.owner_session, item.owner_role) } as React.CSSProperties}
             title={owner.title}
           >
             {owner.text} {owner.title.replace(/^负责人：/, '')}
           </span>
         ) : null}
+        <span
+          className="cc-list-owner-switch"
+          style={{ '--cc-signal-color': ownerColor(item.owner_session, item.owner_role) } as React.CSSProperties}
+        >
+          <select
+            className="cc-list-owner-select"
+            value={item.owner_session ?? ''}
+            aria-label={`设置负责人：${item.title}`}
+            title={ownerTitle}
+            disabled={ownerLocked}
+            onClick={(event) => event.stopPropagation()}
+            onMouseDown={(event) => event.stopPropagation()}
+            onChange={(event) => {
+              event.stopPropagation()
+              onSetOwner(event.target.value || null)
+            }}
+          >
+            {ownerOptions.map((option) => (
+              <option key={option.value || '__none__'} value={option.value} title={option.title}>
+                {option.label}
+              </option>
+            ))}
+          </select>
+        </span>
         {item.frozen ? <span className="cc-list-chip">已冻结</span> : null}
         {item.outputs_count > 0 ? (
           <span className="cc-list-chip" title={`${item.outputs_count} 个产出物`}>
@@ -200,18 +343,24 @@ function ListRow({
 
 function ListSectionBlock({
   section,
+  sessions,
+  readOnly,
   onOpenNode,
   onLocateNode,
   onGateDecision,
   onQuickStatus,
   onAssignNode,
+  onSetOwner,
 }: {
   section: ListSection
+  sessions: SessionInfo[]
+  readOnly: boolean
   onOpenNode: (nodeId: string) => void
   onLocateNode: (nodeId: string) => void
   onGateDecision: (nodeId: string, decision: 'approve' | 'reject') => void
   onQuickStatus: (nodeId: string, status: NodeStatus) => void
   onAssignNode: (nodeId: string) => void
+  onSetOwner: (nodeId: string, ownerSession: string | null) => void
 }) {
   return (
     <section
@@ -235,11 +384,14 @@ function ListSectionBlock({
           <ListRow
             key={item.id}
             item={item}
+            sessions={sessions}
+            readOnly={readOnly}
             onOpen={() => onOpenNode(item.id)}
             onLocate={() => onLocateNode(item.id)}
             onGateDecision={(decision) => onGateDecision(item.id, decision)}
             onQuickStatus={(status) => onQuickStatus(item.id, status)}
             onAssignNode={() => onAssignNode(item.id)}
+            onSetOwner={(ownerSession) => onSetOwner(item.id, ownerSession)}
           />
         ))}
       </div>
@@ -251,17 +403,29 @@ export function CanvasListView({
   snapshot,
   filterMatch,
   query,
+  sessions,
   onOpenNode,
   onLocateNode,
   onGateDecision,
   onClearQuery,
   onQuickStatus,
   onAssignNode,
+  onCreateNode,
+  onSetOwner,
 }: CanvasListViewProps) {
   const sections = React.useMemo(
     () => listViewSections(snapshot, { filter: filterMatch, query: query.trim() ? query : null }),
     [snapshot, filterMatch, query],
   )
+  const groups = React.useMemo(
+    () =>
+      [...(snapshot.layout?.groups ?? [])].sort(
+        (a, b) => (a.x ?? 0) - (b.x ?? 0) || String(a.id).localeCompare(String(b.id)),
+      ),
+    [snapshot.layout?.groups],
+  )
+  const sessionList = sessions ?? []
+  const readOnly = !canWriteTopology(snapshot)
   const total = sections.reduce((sum, section) => sum + section.items.length, 0)
   const trimmed = query.trim()
   return (
@@ -289,6 +453,11 @@ export function CanvasListView({
         ) : null}
       </div>
       <div className="cc-list-scroll">
+        <CreateRow
+          groups={groups}
+          canCreate={!readOnly}
+          onCreate={(title, groupId) => onCreateNode?.(title, groupId)}
+        />
         {sections.length === 0 ? (
           <div className="cc-list-empty">
             <div className="cc-list-empty-title">
@@ -305,11 +474,14 @@ export function CanvasListView({
             <ListSectionBlock
               key={section.id}
               section={section}
+              sessions={sessionList}
+              readOnly={readOnly}
               onOpenNode={onOpenNode}
               onLocateNode={onLocateNode}
               onGateDecision={onGateDecision}
               onQuickStatus={(nodeId, status) => onQuickStatus?.(nodeId, status)}
               onAssignNode={(nodeId) => onAssignNode?.(nodeId)}
+              onSetOwner={(nodeId, ownerSession) => onSetOwner?.(nodeId, ownerSession)}
             />
           ))
         )}

@@ -1,0 +1,218 @@
+/* Stage 5 — automation rule builder inside the collaboration settings modal.
+ * Scope: `.cc-automation-*` / `.cc-rule-*` only; reuses the modal's
+ * `.cc-settings-*` row/switch/token vocabulary. Everything must survive the
+ * 400–650px right sidebar: flex-wrap, min-width: 0, no fixed widths. */
+
+.cc-automation-editor { display: flex; flex-direction: column; gap: 7px; min-width: 0; }
+
+/* --- header: add trigger + rule count --- */
+.cc-automation-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+.cc-automation-count {
+  color: var(--cc-text-3);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+/* --- preset chips (always visible, so the 3 templates are one click away) --- */
+.cc-automation-presets { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; min-width: 0; }
+.cc-automation-presets-label { flex: 0 0 auto; color: var(--cc-text-3); font-size: 10.5px; line-height: 1.4; }
+.cc-automation-preset {
+  max-width: 100%;
+  min-height: 24px;
+  padding: 3px 8px;
+  overflow: hidden;
+  border: 1px solid var(--cc-border);
+  border-radius: var(--cc-r-pill);
+  background: var(--cc-card-bg);
+  color: var(--cc-text-2);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s, color 0.15s;
+}
+.cc-automation-preset:hover:not(:disabled) {
+  border-color: var(--cc-brand);
+  background: var(--cc-brand-soft);
+  color: var(--cc-brand);
+}
+.cc-automation-preset:focus-visible {
+  outline: none;
+  border-color: var(--cc-brand);
+  box-shadow: 0 0 0 2px var(--cc-brand-ring);
+}
+.cc-automation-preset:disabled { opacity: 0.5; cursor: not-allowed; }
+.cc-automation-preset-active { border-color: var(--cc-brand); background: var(--cc-brand-soft); color: var(--cc-brand); }
+
+/* --- add form --- */
+.cc-automation-form {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  min-width: 0;
+  padding: 10px;
+  border: 1px solid var(--cc-border);
+  border-radius: 11px;
+  background: var(--cc-surface-2);
+}
+.cc-automation-form-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
+.cc-automation-form-title { color: var(--cc-text); font-size: 12px; font-weight: 700; line-height: 1.35; }
+.cc-automation-preset-detail { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.cc-automation-exprs { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; min-width: 0; }
+.cc-automation-expr {
+  max-width: 100%;
+  padding: 1px 6px;
+  overflow: hidden;
+  border-radius: 6px;
+  background: var(--cc-surface-3);
+  color: var(--cc-text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 10.5px;
+  line-height: 1.5;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cc-automation-multirule {
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  border-radius: var(--cc-r-pill);
+  background: var(--cc-warn-soft);
+  color: var(--cc-warn);
+  font-size: 9.5px;
+  font-weight: 650;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+.cc-automation-hint { color: var(--cc-text-3); font-size: 10.5px; line-height: 1.5; word-break: break-word; }
+
+/* --- notify session picker --- */
+.cc-automation-selected-count { margin-left: 5px; color: var(--cc-text-3); font-weight: 500; }
+.cc-automation-sessions {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  max-height: 150px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  padding: 2px;
+  border: 1px solid var(--cc-border);
+  border-radius: 9px;
+  background: var(--cc-bg);
+}
+.cc-automation-session {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 4px 6px;
+  border-radius: 7px;
+  cursor: pointer;
+  transition: background 0.15s;
+}
+.cc-automation-session:hover { background: var(--cc-hover); }
+.cc-automation-session input { flex: 0 0 auto; margin: 0; accent-color: var(--cc-brand); }
+.cc-automation-session-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--cc-text);
+  font-size: 11.5px;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cc-automation-session-id {
+  flex: 0 0 auto;
+  max-width: 96px;
+  overflow: hidden;
+  color: var(--cc-text-3);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 9.5px;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cc-automation-session .cc-settings-chip { flex: 0 0 auto; }
+
+.cc-automation-enabled {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--cc-text-2);
+  font-size: 11.5px;
+  line-height: 1.4;
+  cursor: pointer;
+}
+.cc-automation-enabled input { flex: 0 0 auto; margin: 0; accent-color: var(--cc-brand); }
+
+.cc-automation-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 5px;
+  min-width: 0;
+  color: var(--cc-danger);
+  font-size: 11px;
+  line-height: 1.45;
+  word-break: break-word;
+}
+.cc-automation-error > svg { flex: 0 0 auto; margin-top: 1px; }
+
+.cc-automation-form-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.cc-automation-form-actions .cc-btn-primary { margin-left: auto; }
+
+/* --- rule list --- */
+.cc-automation-rules { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.cc-automation-editor .cc-settings-rule { min-width: 0; }
+.cc-rule-actions { display: flex; align-items: center; gap: 4px; flex: 0 0 auto; }
+.cc-rule-delete { gap: 3px; padding: 0 6px; white-space: nowrap; }
+
+/* --- inline two-step delete confirm --- */
+.cc-rule-confirm-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+  padding: 8px 9px;
+  border: 1px solid var(--cc-danger-line);
+  border-radius: 10px;
+  background: var(--cc-danger-soft);
+}
+.cc-rule-confirm-text {
+  flex: 1 1 160px;
+  min-width: 0;
+  color: var(--cc-danger);
+  font-size: 11px;
+  line-height: 1.5;
+  word-break: break-word;
+}
+.cc-rule-confirm-text .cc-settings-rule-code { margin: 0 2px; color: var(--cc-danger); background: transparent; }
+.cc-rule-confirm-actions { display: flex; align-items: center; gap: 5px; flex: 0 0 auto; margin-left: auto; }
+
+/* --- narrow sidebar tuning (panel can shrink to ~400px) --- */
+@media (max-width: 520px) {
+  .cc-automation-presets { gap: 4px; }
+  .cc-automation-preset { font-size: 10px; padding: 3px 7px; }
+  .cc-automation-form { padding: 9px; }
+  .cc-automation-form-actions .cc-btn { flex: 1 1 auto; }
+  .cc-automation-form-actions .cc-btn-primary { margin-left: 0; }
+  .cc-rule-confirm-actions { flex: 1 1 100%; margin-left: 0; }
+  .cc-rule-confirm-actions .cc-btn { flex: 1 1 auto; }
+}
+@media (max-width: 430px) {
+  .cc-automation-editor .cc-settings-rule { align-items: flex-start; flex-wrap: wrap; }
+  .cc-rule-actions { margin-left: auto; }
+}

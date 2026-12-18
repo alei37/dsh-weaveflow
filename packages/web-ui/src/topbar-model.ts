@@ -52,6 +52,66 @@ export function statusFilterLabel(filter: StatusFilter): string {
   return STATUS_FILTERS.find((item) => item.id === filter)?.label ?? '全部'
 }
 
+export interface MenuFilterOption {
+  id: StatusFilter
+  label: string
+  title: string
+}
+
+/**
+ * Filter radio rows shown in the ⋯ menu and the standalone filter popover.
+ * Delegates to {@link STATUS_FILTERS} so a new filter (e.g. `frontier`) is
+ * picked up by every entry point at once.
+ */
+export function menuFilterOptions(): MenuFilterOption[] {
+  return STATUS_FILTERS.map((filter) => ({ id: filter.id, label: filter.label, title: filter.title }))
+}
+
+export type AttentionActionId = 'all' | 'locate-issue' | 'frontier'
+
+export interface AttentionActionOption {
+  id: AttentionActionId
+  label: string
+  title: string
+  primary: boolean
+  disabled: boolean
+}
+
+/**
+ * Footer actions of the 「需我处理」 popover. `frontier` is the Stage 3.1
+ * one-click push-frontier focus: it switches the status filter to `frontier`
+ * and (when a target exists) locates the first frontier node.
+ */
+export function attentionActions(options: {
+  hasSnapshot: boolean
+  hasPrimaryNode: boolean
+}): AttentionActionOption[] {
+  const hasSnapshot = Boolean(options.hasSnapshot)
+  return [
+    {
+      id: 'all',
+      label: '查看全部待办',
+      title: '打开提议与预览面板处理全部待办',
+      primary: true,
+      disabled: !hasSnapshot,
+    },
+    {
+      id: 'locate-issue',
+      label: '定位问题节点',
+      title: '定位到第一个阻塞 / 失败或待评审节点',
+      primary: false,
+      disabled: !options.hasPrimaryNode,
+    },
+    {
+      id: 'frontier',
+      label: '聚焦当前前沿',
+      title: '高亮 ready / 进行中 / 待评审 / 阻塞 / 失败节点及其直接上游连线，淡化已完成与远期待开始节点',
+      primary: false,
+      disabled: !hasSnapshot,
+    },
+  ]
+}
+
 export interface MoreMenuIndicators {
   /** A status/alert filter is applied (shown as a dot on the ⋯ button). */
   filterActive: boolean

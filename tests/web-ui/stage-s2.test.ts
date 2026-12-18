@@ -724,7 +724,10 @@ describe('proposal-changes', () => {
     // 20/21 gate_decision
     expect(byIndex(20)).toMatchObject({ op: 'gate_decision', target: 'node', action: 'update', label: '审批门「Gate B」' })
     expect(byIndex(20).detail).toBe('审批通过 · 意见「看起来不错」')
-    expect(byIndex(21).detail).toBe('审批驳回')
+    // A rejected gate also re-opens its `loop_back` target (core default), so the
+    // change list names the node that becomes ready again.
+    expect(byIndex(21).detail).toBe('审批驳回 · 回退节点「Step A」重新就绪')
+    expect(byIndex(21).changedFields).toContain('blocker_reason')
 
     // 22/23 set_frozen
     expect(byIndex(22)).toMatchObject({
@@ -1030,6 +1033,33 @@ describe('proposal-preview', () => {
     expect(pp.preview.visual?.graph?.nodes.find((node) => node.id === 'a')?.source).toBe('nodes/a2.md')
     expect(pp.summary.other).toBe(2)
     expect(pp.affectedNodeIds).toEqual(['a', 'b'])
+  })
+
+  it('previews a gate rejection as blocked + loop_back target ready', () => {
+    const pp = buildProposalPreview(
+      base,
+      proposal([{ op: 'gate_decision', node_id: 'b', decision: 'reject', comment: '补充回归' }]),
+    )!
+    const nodes = pp.preview.visual!.nodes ?? []
+    const gate = nodes.find((node) => node.id === 'b')!
+    expect(gate.status).toBe('blocked')
+    expect(gate.blocker_reason).toBe('补充回归')
+    // b -> a is a loop_back edge in the fixture, so a becomes ready again.
+    expect(nodes.find((node) => node.id === 'a')?.status).toBe('ready')
+    expect(pp.affectedNodeIds).toEqual(['b', 'a'])
+  })
+
+  it('honors reopen_loop_back: false and the default reject reason in previews', () => {
+    const optedOut = buildProposalPreview(
+      base,
+      proposal([{ op: 'gate_decision', node_id: 'b', decision: 'reject', reopen_loop_back: false }]),
+    )!
+    const nodes = optedOut.preview.visual!.nodes ?? []
+    expect(nodes.find((node) => node.id === 'b')!.blocker_reason).toBe(
+      '审批被驳回，请按评审意见返工后重新提交',
+    )
+    expect(nodes.find((node) => node.id === 'a')?.status).not.toBe('ready')
+    expect(optedOut.affectedNodeIds).toEqual(['b'])
   })
 
   it('does not double-count or throw on duplicate / added-then-removed elements', () => {

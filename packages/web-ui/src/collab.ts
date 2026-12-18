@@ -18,10 +18,15 @@ import type {
 /* 1. Status filters                                                   */
 /* ------------------------------------------------------------------ */
 
-export type StatusFilter = 'all' | 'active' | 'review' | 'issues' | 'proposals'
+export type StatusFilter = 'all' | 'frontier' | 'active' | 'review' | 'issues' | 'proposals'
 
 export const STATUS_FILTERS: { id: StatusFilter; label: string; title: string }[] = [
   { id: 'all', label: '全部', title: '显示画板上的全部节点与连线' },
+  {
+    id: 'frontier',
+    label: '当前前沿',
+    title: '高亮 ready / 进行中 / 待评审 / 阻塞 / 失败节点及其直接上游连线，淡化已完成与远期待开始节点',
+  },
   { id: 'active', label: '进行中', title: '只看就绪（ready）与运行中（running）的节点' },
   { id: 'review', label: '待审批', title: '只看等待人工评审（waiting_review）的节点' },
   {
@@ -31,6 +36,27 @@ export const STATUS_FILTERS: { id: StatusFilter; label: string; title: string }[
   },
   { id: 'proposals', label: '待处理提议', title: '只看有待审批提议或待确认预览的节点' },
 ]
+
+/**
+ * Node statuses that form the "current frontier": work that is actionable now
+ * (ready/running), waiting on a human (waiting_review) or needs attention
+ * (blocked/failed). Everything else is either finished or far from start.
+ */
+export const FRONTIER_STATUSES: readonly NodeStatus[] = [
+  'ready',
+  'running',
+  'waiting_review',
+  'blocked',
+  'failed',
+] as const
+
+/** True when the node sits on the current push frontier. */
+export function isFrontierNode(
+  node: Pick<NodeSummary, 'status'> | null | undefined,
+): boolean {
+  if (!node) return false
+  return FRONTIER_STATUSES.includes(node.status)
+}
 
 export interface FilterMatch {
   filter: StatusFilter
@@ -61,6 +87,8 @@ function nodeMatchesFilter(snapshot: BoardSnapshot, node: NodeSummary, filter: S
   switch (filter) {
     case 'all':
       return true
+    case 'frontier':
+      return isFrontierNode(node)
     case 'active':
       return node.status === 'ready' || node.status === 'running'
     case 'review':
@@ -102,9 +130,25 @@ export function statusFilterMatch(
     if (nodeMatchesFilter(snapshot, node, filter)) nodeIds.add(node.id)
   }
   for (const edge of edges) {
-    if (nodeIds.has(edge.from) || nodeIds.has(edge.to)) edgeIds.add(edge.id)
+    // The frontier keeps only the direct upstream edges of frontier nodes:
+    // an edge leaving a done/pending node *into* the frontier is the link that
+    // explains what unblocked the work ahead. Downstream and unrelated edges
+    // are dimmed.
+    const keep = filter === 'frontier' ? nodeIds.has(edge.to) : nodeIds.has(edge.from) || nodeIds.has(edge.to)
+    if (keep) edgeIds.add(edge.id)
   }
   return { filter, active: true, nodeIds, edgeIds }
+}
+
+/**
+ * First frontier node in snapshot order (used by "聚焦当前前沿") or null when
+ * the board has no frontier node.
+ */
+export function frontierFocusTarget(snapshot: BoardSnapshot | null | undefined): string | null {
+  for (const node of snapshot?.nodes ?? []) {
+    if (node && isFrontierNode(node)) return node.id
+  }
+  return null
 }
 
 /* ------------------------------------------------------------------ */
@@ -661,6 +705,21 @@ export function nodeReason(node: NodeReasonInput | null | undefined): NodeReason
   return { text: fallback, tone, source: 'fallback' }
 }
 
+type NodeNextActionInput = Pick<NodeSummary, 'status'> & { next_action?: string | null }
+
+/**
+ * One-line `next_action` strip for cards in ready / running state. Returns the
+ * collapsed text only when the node is on the push frontier and the field has
+ * real content; `null` for every other status (done/pending/waiting_review/
+ * blocked/failed) or for empty/whitespace-only values.
+ */
+export function nodeNextAction(node: NodeNextActionInput | null | undefined): string | null {
+  if (!node) return null
+  if (node.status !== 'ready' && node.status !== 'running') return null
+  const text = oneLineText(node.next_action)
+  return text || null
+}
+
 export interface DependencyChain {
   focusId: string
   upstream: Set<string>
@@ -717,7 +776,14 @@ export function dependencyChain(
 
 /** Number of nodes matching each topbar filter (used by the narrow popover). */
 export function filterCounts(snapshot: BoardSnapshot | null | undefined): Record<StatusFilter, number> {
-  const counts = { all: 0, active: 0, review: 0, issues: 0, proposals: 0 } as Record<StatusFilter, number>
+  const counts = {
+    all: 0,
+    frontier: 0,
+    active: 0,
+    review: 0,
+    issues: 0,
+    proposals: 0,
+  } as Record<StatusFilter, number>
   if (!snapshot) return counts
   counts.all = (snapshot.nodes ?? []).length
   for (const filter of STATUS_FILTERS) {

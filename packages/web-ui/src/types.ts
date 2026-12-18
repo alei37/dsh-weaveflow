@@ -14,6 +14,8 @@ export interface AssignState {
 
 export interface CanvasPanelApi {
   openDrawer(nodeId: string): void
+  /** Open the dedicated gate reject modal (comment + loop_back preview). */
+  openGateReject(nodeId: string): void
   openSvgEditor(nodeId: string, outputId: string, path: string): void
   closeDrawer(): void
   closeDrawerFor(nodeIds: string[]): void

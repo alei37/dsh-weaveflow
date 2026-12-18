@@ -16,19 +16,16 @@
  */
 import React, { useEffect, useState } from 'react'
 import type { BoardListing, BoardSnapshot, SessionInfo } from '@dsh-weaveflow/core/protocol'
+import { AttentionPopover } from './AttentionPopover'
 import {
   ATTENTION_BUTTON_LABEL,
-  ATTENTION_EMPTY_TEXT,
-  attentionGateModeLabel,
-  attentionIssueReason,
-  attentionIssueStatusLabel,
   type AttentionSummary,
 } from './attention'
-import { STATUS_FILTERS, type BoardProgress, type StatusFilter } from './collab'
+import { frontierFocusTarget, type BoardProgress, type StatusFilter } from './collab'
 import type { PhaseInfo } from './phases'
-import { shortId } from './ids'
 import {
   connectionMeta,
+  menuFilterOptions,
   moreMenuIndicators,
   progressBreakdown,
   progressPercent,
@@ -47,7 +44,6 @@ import {
   IconCanvas,
   IconCheck,
   IconChevronDown,
-  IconCrosshair,
   IconEye,
   IconEyeOff,
   IconFilter,
@@ -60,7 +56,6 @@ import {
   IconPin,
   IconPlay,
   IconPlus,
-  IconProposals,
   IconRedo,
   IconRefresh,
   IconSearch,
@@ -68,7 +63,6 @@ import {
   IconTrash,
   IconUndo,
   IconUser,
-  IconX,
 } from './icons'
 
 const LENS_OPTIONS: Array<{ id: Lens; label: string; icon: React.ReactNode; title: string }> = [
@@ -76,11 +70,6 @@ const LENS_OPTIONS: Array<{ id: Lens; label: string; icon: React.ReactNode; titl
   { id: 'owner', label: '负责人', icon: <IconUser size={13} />, title: '按负责人着色' },
   { id: 'review', label: '评审', icon: <IconMessage size={13} />, title: '突出评审结论、批注与告警' },
 ]
-
-function sessionLabel(sessions: SessionInfo[], sessionId: string): string {
-  const found = (sessions ?? []).find((session) => session.sessionId === sessionId)
-  return found?.displayTitle || found?.title || `会话 ${shortId(sessionId)}`
-}
 
 export interface CanvasTopbarProps {
   boards: BoardListing[]
@@ -233,6 +222,7 @@ export function CanvasTopbar(props: CanvasTopbarProps) {
   const conn = connectionMeta(connection)
   const indicators = moreMenuIndicators(statusFilter, attention.total)
   const primaryNode = attention.issues[0] ?? attention.gates[0] ?? null
+  const frontierTargetId = snap ? frontierFocusTarget(snap) : null
   const activeFilterLabel = statusFilterLabel(statusFilter)
 
   const toggleBoardMenu = () => {
@@ -488,196 +478,31 @@ export function CanvasTopbar(props: CanvasTopbarProps) {
 
       {/* --------------------- attention popover --------------------- */}
       {attentionOpen ? (
-        <div
-          className="cc-attention-pop"
-          role="dialog"
-          aria-label={ATTENTION_BUTTON_LABEL}
-          data-total={attention.total}
-          onMouseDown={(event) => event.stopPropagation()}
-        >
-          <div className="cc-attention-head">
-            <div className="cc-attention-title">
-              <span className="cc-attention-title-main">{ATTENTION_BUTTON_LABEL}</span>
-              <span className="cc-attention-sub">
-                {attention.total > 0 ? `共 ${attention.total} 项待处理` : '一切就绪'}
-              </span>
-            </div>
-            <button
-              type="button"
-              className="cc-attention-close"
-              aria-label="关闭需我处理"
-              title="关闭"
-              onClick={() => setAttentionOpen(false)}
-            >
-              <IconX size={12} />
-            </button>
-          </div>
-          <div className="cc-attention-chips" aria-label="分类计数">
-            <span className={cn('cc-attention-chip', 'cc-attention-chip-gates', attention.counts.gates > 0 && 'cc-attention-chip-on')}>
-              待审批 {attention.counts.gates}
-            </span>
-            <span className={cn('cc-attention-chip', 'cc-attention-chip-issues', attention.counts.issues > 0 && 'cc-attention-chip-on')}>
-              阻塞/失败 {attention.counts.issues}
-            </span>
-            <span className={cn('cc-attention-chip', 'cc-attention-chip-proposals', attention.counts.proposals > 0 && 'cc-attention-chip-on')}>
-              待处理提议 {attention.counts.proposals}
-            </span>
-            <span className={cn('cc-attention-chip', 'cc-attention-chip-previews', attention.counts.previews > 0 && 'cc-attention-chip-on')}>
-              待确认预览 {attention.counts.previews}
-            </span>
-          </div>
-          {attention.total === 0 ? (
-            <div className="cc-attention-empty">{ATTENTION_EMPTY_TEXT}</div>
-          ) : (
-            <div className="cc-attention-body">
-              {attention.gates.length > 0 ? (
-                <section className="cc-attention-section" aria-label="待审批门">
-                  <div className="cc-attention-section-title">待审批（{attention.gates.length}）</div>
-                  {attention.gates.map((node) => (
-                    <button
-                      key={node.id}
-                      type="button"
-                      className="cc-attention-item cc-attention-gate"
-                      data-node-id={node.id}
-                      title={`定位节点：${node.title || node.id}`}
-                      onClick={() => {
-                        setAttentionOpen(false)
-                        props.onLocateNode(node.id)
-                      }}
-                    >
-                      <span className="cc-attention-item-row">
-                        <span className="cc-attention-item-kind">审批门</span>
-                        <span className="cc-attention-item-title">{node.title || node.id}</span>
-                        <span className="cc-attention-item-meta">{attentionGateModeLabel(node.gate_mode)}</span>
-                        <span className="cc-attention-locate">定位</span>
-                      </span>
-                    </button>
-                  ))}
-                </section>
-              ) : null}
-              {attention.issues.length > 0 ? (
-                <section className="cc-attention-section" aria-label="阻塞与异常">
-                  <div className="cc-attention-section-title">阻塞与异常（{attention.issues.length}）</div>
-                  {attention.issues.map((node) => {
-                    const reason = attentionIssueReason(node)
-                    return (
-                      <button
-                        key={node.id}
-                        type="button"
-                        className="cc-attention-item cc-attention-issue"
-                        data-node-id={node.id}
-                        data-status={node.status}
-                        title={`定位节点：${node.title || node.id}`}
-                        onClick={() => {
-                          setAttentionOpen(false)
-                          props.onLocateNode(node.id)
-                        }}
-                      >
-                        <span className="cc-attention-item-row">
-                          <span
-                            className={cn(
-                              'cc-attention-item-kind',
-                              node.status === 'failed' ? 'cc-attention-kind-failed' : 'cc-attention-kind-blocked',
-                            )}
-                          >
-                            {attentionIssueStatusLabel(node)}
-                          </span>
-                          <span className="cc-attention-item-title">{node.title || node.id}</span>
-                          <span className="cc-attention-locate">定位</span>
-                        </span>
-                        {reason ? <span className="cc-attention-item-desc">{reason}</span> : null}
-                      </button>
-                    )
-                  })}
-                </section>
-              ) : null}
-              {attention.proposals.length > 0 ? (
-                <section className="cc-attention-section" aria-label="待处理提议">
-                  <div className="cc-attention-section-title">待处理提议（{attention.proposals.length}）</div>
-                  {attention.proposals.map((proposal) => (
-                    <button
-                      key={proposal.id}
-                      type="button"
-                      className="cc-attention-item cc-attention-proposal"
-                      data-proposal-id={proposal.id}
-                      title="打开待审提议"
-                      onClick={() => {
-                        setAttentionOpen(false)
-                        props.onOpenProposals('proposals')
-                      }}
-                    >
-                      <span className="cc-attention-item-row">
-                        <span className="cc-attention-item-kind">提议</span>
-                        <span className="cc-attention-item-title">
-                          {proposal.session_title || sessionLabel(sessions, proposal.session_id)}
-                        </span>
-                        <span className="cc-attention-locate">查看</span>
-                      </span>
-                      <span className="cc-attention-item-desc">{proposal.reason || proposal.summary || '待审提议'}</span>
-                    </button>
-                  ))}
-                </section>
-              ) : null}
-              {attention.previews.length > 0 ? (
-                <section className="cc-attention-section" aria-label="待确认预览">
-                  <div className="cc-attention-section-title">待确认预览（{attention.previews.length}）</div>
-                  {attention.previews.map((preview) => {
-                    const who = sessionLabel(sessions, preview.session_id)
-                    return (
-                      <button
-                        key={preview.id}
-                        type="button"
-                        className="cc-attention-item cc-attention-preview"
-                        data-preview-id={preview.id}
-                        title="打开预览审阅"
-                        onClick={() => {
-                          setAttentionOpen(false)
-                          props.onOpenPreview(preview.id)
-                        }}
-                      >
-                        <span className="cc-attention-item-row">
-                          <span className="cc-attention-item-kind">预览</span>
-                          <span className="cc-attention-item-title">{preview.description || who}</span>
-                          <span className="cc-attention-locate">查看</span>
-                        </span>
-                        <span className="cc-attention-item-desc">{preview.description ? who : '待确认变更预览'}</span>
-                      </button>
-                    )
-                  })}
-                </section>
-              ) : null}
-            </div>
-          )}
-          <div className="cc-attention-actions">
-            <button
-              type="button"
-              className="cc-attention-action cc-attention-action-primary"
-              data-action="all"
-              disabled={!snap}
-              onClick={() => {
-                setAttentionOpen(false)
-                props.onOpenProposals(defaultProposalsTab)
-              }}
-            >
-              <IconProposals size={13} />
-              查看全部待办
-            </button>
-            <button
-              type="button"
-              className="cc-attention-action"
-              data-action="locate-issue"
-              disabled={!primaryNode}
-              onClick={() => {
-                if (!primaryNode) return
-                setAttentionOpen(false)
-                props.onLocateNode(primaryNode.id)
-              }}
-            >
-              <IconCrosshair size={13} />
-              定位问题节点
-            </button>
-          </div>
-        </div>
+        <AttentionPopover
+          attention={attention}
+          sessions={sessions}
+          hasSnapshot={Boolean(snap)}
+          defaultProposalsTab={defaultProposalsTab}
+          primaryNodeId={primaryNode?.id ?? null}
+          onClose={() => setAttentionOpen(false)}
+          onOpenProposals={(tab) => {
+            setAttentionOpen(false)
+            props.onOpenProposals(tab)
+          }}
+          onLocateNode={(nodeId) => {
+            setAttentionOpen(false)
+            props.onLocateNode(nodeId)
+          }}
+          onOpenPreview={(previewId) => {
+            setAttentionOpen(false)
+            props.onOpenPreview(previewId)
+          }}
+          onFocusFrontier={() => {
+            setAttentionOpen(false)
+            props.onSetStatusFilter('frontier')
+            if (frontierTargetId) props.onLocateNode(frontierTargetId)
+          }}
+        />
       ) : null}
 
       {/* ------------------------ more menu ------------------------ */}
@@ -791,7 +616,7 @@ export function CanvasTopbar(props: CanvasTopbarProps) {
               </button>
             </div>
             <div className="cc-menu-filters" role="group" aria-label="状态与告警筛选">
-              {STATUS_FILTERS.map((filter) => {
+              {menuFilterOptions().map((filter) => {
                 const active = statusFilter === filter.id
                 return (
                   <button
@@ -945,7 +770,7 @@ export function CanvasTopbar(props: CanvasTopbarProps) {
             <span>状态与告警筛选</span>
             <span className="cc-filter-pop-total">{snap?.nodes.length ?? 0} 节点</span>
           </div>
-          {STATUS_FILTERS.map((filter) => {
+          {menuFilterOptions().map((filter) => {
             const active = statusFilter === filter.id
             return (
               <button

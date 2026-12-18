@@ -19,6 +19,7 @@ import {
   ATTENTION_EMPTY_TEXT,
   attentionGateModeLabel,
   attentionIssueReason,
+  attentionReviewLabel,
   buildAttentionSummary,
 } from '../../packages/web-ui/src/attention'
 import { dependencyChain } from '../../packages/web-ui/src/collab'
@@ -190,7 +191,7 @@ describe('attention summary', () => {
     }
   })
 
-  it('aggregates waiting_review gates and blocked/failed nodes in snapshot order', () => {
+  it('aggregates every waiting_review node (gates and plain nodes) plus blocked/failed nodes', () => {
     const snap = snapshot({
       nodes: [
         summary('n1', { status: 'done' }),
@@ -203,15 +204,17 @@ describe('attention summary', () => {
       ],
     })
     const out = buildAttentionSummary(snap)
-    expect(out.gates.map((node) => node.id)).toEqual(['gate-1', 'gate-2'])
+    expect(out.gates.map((node) => node.id)).toEqual(['gate-1', 'gate-2', 'step-review'])
     expect(out.issues.map((node) => node.id)).toEqual(['blocked-b', 'failed-c'])
-    expect(out.counts).toEqual({ gates: 2, issues: 2, proposals: 0, previews: 0, total: 4 })
-    expect(out.total).toBe(4)
+    expect(out.counts).toEqual({ gates: 3, issues: 2, proposals: 0, previews: 0, total: 5 })
+    expect(out.total).toBe(5)
     // helpers used by the popover rows
     expect(attentionGateModeLabel('human')).toBe('人工审批')
     expect(attentionGateModeLabel(undefined)).toBe('人工审批')
     expect(attentionGateModeLabel('role:reviewer')).toBe('@reviewer 审批')
     expect(attentionGateModeLabel('custom-mode')).toBe('custom-mode')
+    expect(attentionReviewLabel(out.gates[0])).toBe('审批门：@reviewer 审批')
+    expect(attentionReviewLabel(out.gates[2])).toBe('节点待评审（步骤）')
     expect(out.issues[0] && attentionIssueReason(out.issues[0])).toBe('等待 上游 产出')
     expect(out.issues[1] && attentionIssueReason(out.issues[1])).toBe('重试构建')
   })
@@ -550,7 +553,7 @@ describe('CanvasTopbar render', () => {
     syncing: false,
     syncError: null,
     statusFilter: 'all' as const,
-    filterCounts: { all: 2, active: 0, review: 1, issues: 0, proposals: 0 },
+    filterCounts: { all: 2, frontier: 1, active: 0, review: 1, issues: 0, proposals: 0 },
     defaultProposalsTab: 'proposals' as const,
     searchOpen: false,
     activityOpen: false,

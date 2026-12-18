@@ -153,9 +153,23 @@ function ids(match: { nodeIds: Set<string>; edgeIds: Set<string> }): { nodes: st
 describe('status filters', () => {
   const snap = filterSnapshot()
 
-  it('exposes the five filter labels', () => {
-    expect(STATUS_FILTERS.map((f) => f.id)).toEqual(['all', 'active', 'review', 'issues', 'proposals'])
-    expect(STATUS_FILTERS.map((f) => f.label)).toEqual(['全部', '进行中', '待审批', '阻塞与异常', '待处理提议'])
+  it('exposes the six filter labels (frontier right after all)', () => {
+    expect(STATUS_FILTERS.map((f) => f.id)).toEqual([
+      'all',
+      'frontier',
+      'active',
+      'review',
+      'issues',
+      'proposals',
+    ])
+    expect(STATUS_FILTERS.map((f) => f.label)).toEqual([
+      '全部',
+      '当前前沿',
+      '进行中',
+      '待审批',
+      '阻塞与异常',
+      '待处理提议',
+    ])
     for (const f of STATUS_FILTERS) expect(f.title.length).toBeGreaterThan(0)
   })
 

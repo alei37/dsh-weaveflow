@@ -2,8 +2,11 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import type { BoardListing, BoardMeta } from '@dsh-weaveflow/core/protocol'
 import { Modal, Spinner } from './ui'
-import { IconAlert, IconFile, IconPlus, IconSearch, IconX } from './icons'
-import { cn } from './util'
+import { IconAlert, IconAt, IconFile, IconPlus, IconSearch, IconX } from './icons'
+import { cn, copyText } from './util'
+import { AI_WORKFLOW_STAGES, buildAiWorkflowPrompt } from './board-ai'
+import { insertIntoComposer } from './dsh'
+import { pushToast } from './toast'
 import type { CanvasStore } from './store'
 
 /* ---------------------------- File picker ------------------------------ */
@@ -155,19 +158,21 @@ function formatSize(bytes: number): string {
 
 /* --------------------------- Create board ------------------------------ */
 
-type CreateMode = 'blank' | 'pipeline' | 'files'
+export type CreateMode = 'blank' | 'pipeline' | 'files' | 'ai'
 
 export interface CreateBoardModalProps {
   store: CanvasStore
   boards: BoardListing[]
   onClose: () => void
   onCreated: (board: BoardMeta) => void
+  /** Initial tile (defaults to 空白); lets tests/deep links open 让 AI 生成. */
+  initialMode?: CreateMode
 }
 
-export function CreateBoardModal({ store, boards, onClose, onCreated }: CreateBoardModalProps) {
+export function CreateBoardModal({ store, boards, onClose, onCreated, initialMode = 'blank' }: CreateBoardModalProps) {
   const [title, setTitle] = useState('新画板')
   const [boardId, setBoardId] = useState('')
-  const [mode, setMode] = useState<CreateMode>('blank')
+  const [mode, setMode] = useState<CreateMode>(initialMode)
   const [files, setFiles] = useState<PickedFile[] | null>(null)
   const [filesLoading, setFilesLoading] = useState(false)
   const [filesError, setFilesError] = useState<string | null>(null)
@@ -175,6 +180,9 @@ export function CreateBoardModal({ store, boards, onClose, onCreated }: CreateBo
   const [pickerOpen, setPickerOpen] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [aiError, setAiError] = useState<string | null>(null)
+  /** Prompt kept for the copy fallback when composer insertion fails. */
+  const [aiPrompt, setAiPrompt] = useState<string | null>(null)
 
   const loadFiles = () => {
     setFilesLoading(true)
@@ -197,14 +205,14 @@ export function CreateBoardModal({ store, boards, onClose, onCreated }: CreateBo
   const canSubmit = !titleMissing && !idInvalid && !filesMissing && !submitting
 
   const submit = async () => {
-    if (!canSubmit) return
+    if (!canSubmit || mode === 'ai') return
     setSubmitting(true)
     setError(null)
     try {
       const result = await store.createBoard({
         title: title.trim(),
         id: boardId.trim() || undefined,
-        ...(mode === 'files' ? { files: picked } : { template: mode }),
+        ...(mode === 'files' ? { files: picked } : { template: mode === 'pipeline' ? 'pipeline' : 'blank' }),
       })
       if (result.ok && result.board) {
         onCreated(result.board)
@@ -217,15 +225,45 @@ export function CreateBoardModal({ store, boards, onClose, onCreated }: CreateBo
     }
   }
 
+  const insertAiPrompt = () => {
+    const prompt = buildAiWorkflowPrompt({ title, boardId })
+    setAiPrompt(prompt)
+    const sessionId = store.getState?.().sessionId ?? null
+    const outcome = insertIntoComposer(sessionId ?? undefined, prompt)
+    if (outcome === 'inserted') {
+      setAiError(null)
+      pushToast('已把 AI 建板提示词插入当前会话', 'success')
+      onClose()
+      return
+    }
+    const message = sessionId
+      ? '无法自动填入当前会话输入框，请复制下方提示词发送给 AI。'
+      : '当前没有可用的会话输入框，请复制下方提示词发送给 AI。'
+    setAiError(message)
+    pushToast('插入提示词失败，已提供可复制文本', 'warning')
+  }
+
   const footer = (
     <div className="cc-modal-actions">
       <button type="button" className="cc-btn cc-btn-ghost" onClick={onClose} disabled={submitting}>
         取消
       </button>
-      <button type="button" className="cc-btn cc-btn-primary" disabled={!canSubmit} onClick={() => void submit()}>
-        {submitting ? <Spinner size={13} /> : <IconPlus size={14} />}
-        创建画板
-      </button>
+      {mode === 'ai' ? (
+        <button
+          type="button"
+          className="cc-btn cc-btn-primary cc-create-ai-insert"
+          data-action="insert-ai-prompt"
+          onClick={insertAiPrompt}
+        >
+          <IconAt size={14} />
+          插入提示词到当前会话
+        </button>
+      ) : (
+        <button type="button" className="cc-btn cc-btn-primary" disabled={!canSubmit} onClick={() => void submit()}>
+          {submitting ? <Spinner size={13} /> : <IconPlus size={14} />}
+          创建画板
+        </button>
+      )}
     </div>
   )
 
@@ -280,7 +318,7 @@ export function CreateBoardModal({ store, boards, onClose, onCreated }: CreateBo
 
           <div className="cc-field">
             <span className="cc-field-label">起始内容</span>
-            <div className="cc-choice-row cc-choice-row-3">
+            <div className="cc-choice-row">
               <button
                 type="button"
                 className={cn('cc-choice', mode === 'blank' && 'cc-choice-active')}
@@ -307,6 +345,15 @@ export function CreateBoardModal({ store, boards, onClose, onCreated }: CreateBo
               >
                 <span className="cc-choice-title">从已有 .md 创建</span>
                 <span className="cc-choice-hint">扫描工作区 Markdown 文件并勾选为节点。</span>
+              </button>
+              <button
+                type="button"
+                className={cn('cc-choice', mode === 'ai' && 'cc-choice-active')}
+                onClick={() => setMode('ai')}
+                aria-pressed={mode === 'ai'}
+              >
+                <span className="cc-choice-title">让 AI 生成初始工作流</span>
+                <span className="cc-choice-hint">生成提示词插入当前会话，由 AI 调用 canvas_create_board 建板。</span>
               </button>
             </div>
           </div>
@@ -361,6 +408,56 @@ export function CreateBoardModal({ store, boards, onClose, onCreated }: CreateBo
                   选择工作区文件…
                 </button>
               </div>
+            </div>
+          ) : null}
+
+          {mode === 'ai' ? (
+            <div className="cc-field cc-create-ai">
+              <span className="cc-field-label">让 AI 生成初始工作流</span>
+              <div className="cc-create-ai-hint">
+                与 <code>canvas_create_board</code> 工具配合：AI 会直接传入 groups / nodes / edges（或 template）一次建板。
+              </div>
+              <div className="cc-create-ai-hint">
+                插入后请在本会话发送提示词；AI 创建完成后会调用 canvas_auto_layout 排版，并保持 BOARD.md / layout.json 语义。
+              </div>
+              <div className="cc-create-ai-stages" aria-label="建议阶段">
+                {AI_WORKFLOW_STAGES.map((stage, index) => (
+                  <span className="cc-create-ai-stage" key={stage}>
+                    {index > 0 ? <span className="cc-create-ai-arrow" aria-hidden="true">→</span> : null}
+                    {stage}
+                  </span>
+                ))}
+              </div>
+              {aiError ? (
+                <div className="cc-inline-error" role="alert">
+                  <IconAlert size={13} />
+                  <span>{aiError}</span>
+                </div>
+              ) : null}
+              {aiPrompt ? (
+                <div className="cc-create-ai-fallback">
+                  <textarea
+                    className="cc-create-ai-textarea"
+                    readOnly
+                    value={aiPrompt}
+                    aria-label="AI 建板提示词"
+                    rows={6}
+                    onFocus={(event) => event.target.select()}
+                  />
+                  <button
+                    type="button"
+                    className="cc-btn cc-btn-sm"
+                    onClick={() => {
+                      void copyText(aiPrompt).then((copied) => {
+                        pushToast(copied ? '提示词已复制' : '复制失败，请手动选择文本', copied ? 'success' : 'warning')
+                      })
+                    }}
+                  >
+                    复制提示词
+                  </button>
+                </div>
+              ) : null}
+              <div className="cc-field-hint">不会自动创建画板；创建动作由当前会话里的 AI 完成。</div>
             </div>
           ) : null}
 
