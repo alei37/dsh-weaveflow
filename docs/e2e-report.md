@@ -237,3 +237,36 @@ node tests/e2e/perf-bench.mjs
 - 运行中的旧 `dsh web` 进程不会卸载旧 Host 路由（0.3.0-rc.1 实测），升级到本版本后需重启一次 `dsh web` 才能使用 `/asset/svg`；Client bundle 与样式随文件刷新即可。
 - SVG 工作台不提供 `<defs>`/滤镜/渐变/嵌入图片的图形化编辑与缩放手柄；移动通过 `translate` 增量叠加，保留其他 transform。SVG 图片不随分配消息作为视觉图片附带（仅路径、CSS 选择器、片段与文字以指令下发）。
 
+
+## 10. v0.2.1 人机闭环 / AI 自描述 / 前端前沿验收（Stage 1–4）
+
+> 环境：dsh 0.3.0-rc.1（长驻 `dsh web --port 3081` 进程未重启，因此本轮浏览器验收对插件 HTTP 做 CDP 拦截：`GET /board` 注入旧 Host 尚未包含的 `next_action` / `blocker_reason`，`POST /patch` 记录请求体，用于验证新 Client 的请求契约）；Chrome headless + CDP 真实指针/键盘事件；测试画板 `wf5`。
+
+### 10.1 构建与单测
+
+| 检查 | 结果 |
+|---|---|
+| `tsc -p tsconfig.json --noEmit` | 通过 |
+| `pnpm test` | **46 个文件 / 729 个测试通过**（新增 core `stage5-gate-reject` 7、`stage5-automation` 11；integration `stage4-tools` 6、`stage4-briefing` 5、`stage5-review-consistency` 3；web-ui `stage5-frontier` 14、`stage5-list` 17、`stage5-gate-reject-ui` 11、`stage5-automation` 49） |
+| `pnpm build` | 通过：Host 4.05 MiB、Client 4.82 MiB（5,056,242 B）、`styles.ts` 278 KiB（10 个 CSS 模块） |
+| `scripts/verify.mjs` | **46/46 checks passed** |
+
+### 10.2 浏览器验收（480px 侧栏，浅色主题，35/35 断言通过）
+
+- 当前前沿：⋯ 菜单「筛选」出现 `当前前沿`（计数 4）；激活后 done 节点与 `accept→impl` 回退边变暗，ready/running/待评审/阻塞节点及其直接上游边保持高亮；「需我处理」浮层第三个动作「聚焦当前前沿」可一键切换并关闭浮层。
+- 待评审口径：浮层同时列出 `审批门：人工审批`（gate）与 `节点待评审（结果图）`（非 gate 的 `waiting_review`），与 `BRIEFING.md`、`canvas_read(briefing)` 一致。
+- 卡片下一步：running 卡片底部单行显示 `补充回归测试`（`title` 全文，远景 LOD 隐藏）。
+- 驳回回流：卡片「驳回」打开弹层，提示「驳回后将重新激活回退节点…」，输入原因后请求体为 `{"op":"gate_decision","decision":"reject","comment":"缺少回归测试，请补充后重提"}`（默认回流），完成后门显示阻塞原因、回退节点显示 ready + 下一步。
+- 清单视图：44px 顶栏单行不溢出；行内「+ 新建节点」回车创建并落入所选分组（落盘验证 `group_id`）；行内负责人切换发送单条 `update_node { owner_session }`。
+- 自动化规则：协作设置内「快捷添加」三个预设（失败+阻塞为两条规则）、表达式与会话选择器在 480px 内不溢出；保存后 `BOARD.md` 规则落盘，两步删除后规则数减少。
+- 建板：第四个磁贴「让 AI 生成初始工作流」展示 `canvas_create_board` 说明与阶段徽章，插入后产出含 `canvas_create_board` 的提示词（本环境插入到会话不可用，自动降级为可复制 textarea）。
+- 控制台：0 console error / page exception。
+
+### 10.3 截图（本地证据，未纳入 Git）
+
+`/home/ljl/dsh/forfun/weaveflow-previews/stage5-{cards-1440,cards-480,frontier-480,attention-480,gate-reject-480,list-480,automation-480,ai-board-480}-light.png`
+
+### 10.4 已知限制
+
+- 长驻旧 Host 进程不会卸载旧路由/旧工具 schema，需重启一次 `dsh web` 才能让 Stage 2/5 的 Host 侧协议（`recent_notes`、`since_rev`、`gate_decision` 回流、精简 schema）在真实进程中生效；本轮以单测 + 请求契约拦截验证。
+- 自动化规则「失败或阻塞」预设保存为两条规则（核心评估器不支持 `||`），UI 会在表单内提示。

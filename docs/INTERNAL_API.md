@@ -9,6 +9,40 @@ Protocol types live in `packages/core/src/protocol.ts`; codec/schema helpers in
 `packages/core/src/index.ts` must export everything from `protocol.ts`,
 `md-codec.ts`, `schema.ts`, plus:
 
+### `automation.ts` (Stage 5: extracted from `store.ts`, pure)
+
+```ts
+export interface AutomationNodeView { id: string; sourceRel: string; internal: boolean; exists: boolean; raw: string | null; parsed: ParsedNode | null }
+export interface AutomationPlanContext {
+  graph: BoardGraph; layout: LayoutData; acl: AclConfig; boardTitle: string;
+  dirExists: boolean; graphBroken: boolean;
+  notified: Record<string, string>; now: string;
+  nodes: Map<string, AutomationNodeView>;
+  isFrozen: (nodeId: string) => boolean;
+}
+export interface AutomationPlan {
+  writes: Map<string, string>;    // sourceRel -> next raw (status advanced only)
+  advanced: string[];             // node ids moved to ready / waiting_review
+  rules: { rule: string; session: string; node_id?: string; status?: NodeStatus }[];
+  notifications: { sessionId: string; text: string }[];
+  notified: Record<string, string>;
+  notifiedChanged: boolean;
+}
+export function evaluateStatusExpr(expr: string, status: NodeStatus): boolean;
+export function evaluateEdgeCondition(condition: string, fromId: string, toId: string, statusOf: (nodeId: string) => NodeStatus | null): boolean;
+export function resolveGateNotifyTargets(input: { graphNode: GraphNode; ownerSession?: string | null; acl: AclConfig }): string[];
+export function automationNodeStatus(node: AutomationNodeView | null | undefined): NodeStatus;
+export function planAutomation(ctx: AutomationPlanContext): AutomationPlan;
+```
+Semantics (unchanged from the in-store implementation): paused boards and broken
+`BOARD.md` graph blocks produce an empty plan; rules are deduped by
+`on|nodeId|status`; `pending` nodes with all non-`loop_back` incoming edges
+`done` (and conditional conditions satisfied) advance to `ready`, or to
+`waiting_review` for gates; frozen / degraded / externally linked nodes are never
+rewritten; notifications are returned (not sent) so the store commits writes
+first and then notifies. `evaluateStatusExpr` supports only `&&`-joined
+`status ==/!= 'x'` terms — `||` is inert.
+
 ### `layout.ts`
 ```ts
 export async function computeAutoLayout(
@@ -328,12 +362,17 @@ Session resolution: client sends `sessionId`; host resolves `cwd` via
   loop-back routes from `routing.ts`; `layout.ts` `arrangeBoardWithGroups` does
   compound ELK layout, `grouping.ts` holds group drop/fit helpers, `phases.ts`
   computes phase chips, `theme.ts` resolves light/dark tokens.
-- Stage A (AI visibility): `tools.ts` describes `ops` with 12 high-frequency
-  `oneOf` branches (`add_node`, `update_node`, `update_node_body`,
-  `replace_node_lines`, `add_edge`, `update_edge`, `remove_edge`, `add_group`,
-  `set_node_layout`, `attach_artifact`, `append_directive`, `gate_decision`);
-  `validateAgentOps` / `enrichInvalidOpError` return `INVALID_OP` with
-  `details.{op_index, op, expected_fields, field_hints, hint}`. `set_frozen`
+- Stage A (AI visibility): `validateAgentOps` / `enrichInvalidOpError` return
+  `INVALID_OP` with `details.{op_index, op, expected_fields, field_hints, hint}`.
+  Stage 5 moved the 22 op specs into `packages/host/src/op-specs.ts` and replaced
+  the two per-tool `oneOf` trees with ONE compact items schema shared by
+  `canvas_patch` and `canvas_propose` (`{type:'object', required:['op'],
+  additionalProperties:true, properties:{op:{enum:[22 names]}}, description: '<per-op
+  field table incl. gate_decision reopen_loop_back>'}`): measured
+  `canvas_patch.parameters` 11,595 → 2,308 chars, `canvas_propose.parameters`
+  11,151 → 1,863, combined −81.7%; `ops.items` 10,693 → 1,388. Runtime validation,
+  `expected_fields`/`field_hints` per op and all error messages are unchanged
+  (byte-identical move, guarded by `tests/integration/stage4-tools.test.ts`). `set_frozen`
   is human-only and excluded from agent schemas. `canvas_read` adds
   `view="briefing"` and enriches `summary` with `groups`/`notes`;
   `canvas_create_board` wraps `store.createBoardForAgent`; `canvas_auto_layout`
@@ -416,6 +455,50 @@ Session resolution: client sends `sessionId`; host resolves `cwd` via
   (`dependencyFocusHint(chain)` => `聚焦依赖链：N 上游 · M 下游 · Esc 退出` or null; `.cc-focus-hint` inside `.cc-flow-wrap`,
   exit button calls `clearSelection`); new CSS modules `styles/{topbar,topbar-popovers,group-progress,focus-hint}.css`.
   `styles.ts` now concatenates XYFlow + app.css + sorted `styles/*.css` (8 modules).
+- Stage 5 (human↔AI closed loop + AI-facing polish):
+  Core: `gate_decision` gains `reopen_loop_back?: boolean` (default `true`) and
+  `PatchEffects.reopened_loop_back?: string[]`; reject now writes the reject
+  reason into the gate's `blocker_reason` (default
+  `审批被驳回，请按评审意见返工后重新提交` when `comment` is blank), appends
+  `审批驳回/<审批驳回返工>` directives, and re-opens every `loop_back` target that
+  exists, parses without degradation, is internal (not an external `.md`) and is
+  not frozen (node or group) to `status: ready` + `next_action: <reason>`, then
+  notifies each target owner once after the commit. `briefing.ts` now lists ALL
+  `waiting_review` nodes in `## 待人工审批` — gates labelled
+  `审批门：<gate_mode>`, others `节点待评审（<kind label>）` (section heading in
+  `BRIEFING.md` text is unchanged for compatibility). `attention.ts` exports
+  `isAttentionReview(node)` / `attentionReviewLabel(node)` and its `gates`
+  bucket now contains every `waiting_review` node, so the topbar badge, the
+  `.dsh-canvas/BRIEFING.md` file and `canvas_read(view="briefing").waiting_review`
+  agree on membership (guarded by `tests/integration/stage5-review-consistency.test.ts`).
+  Host: `canvas_read(view="briefing")` accepts `include_notes` (default `true`
+  for briefing) and returns `recent_notes` (≤5 newest: `ts, node_id, node_ids,
+  author {kind, session_id?, name?}, note_kind, verdict?, text≈300`); optional
+  `since_rev` returns `changes_since_rev {since_rev, current_rev, ops_summary
+  (≤50 newest-first), node_ids, notes (≤20)}`; `recent_activity` keeps its six
+  fields and now also includes human notes.
+  Client: `collab.ts` adds `StatusFilter 'frontier'` (`FRONTIER_STATUSES`,
+  `isFrontierNode`, `frontierFocusTarget`, `nodeNextAction`); `topbar-model.ts`
+  adds `menuFilterOptions()` / `attentionActions()`; `AttentionPopover.tsx`
+  (extracted from `CanvasTopbar.tsx`) adds the 「聚焦当前前沿」 action
+  (`.cc-attention-action-frontier`, `data-action="frontier"`) and labels rows via
+  `attentionReviewLabel`; `nodes.tsx` renders a one-line `next_action` strip
+  (`.cc-card-next[data-next-action="1"]`, hidden by far LOD) for ready/running
+  nodes; `list-actions.ts` + `CanvasListView.tsx` add the inline
+  `form.cc-list-create` (title + group, Enter-to-create, IME-safe) and
+  `.cc-list-owner-select` owner switch (`nodeOwnerOptions` scopes to
+  `in_workspace` sessions when present); `gate-reject.ts` + `GateRejectModal.tsx`
+  back `panelApi.openGateReject(nodeId)` used by all four reject paths
+  (card quick actions, multi-select toolbar, list row, drawer) with a reason
+  textarea, `loop_back` target hint and an opt-out checkbox; `board-ai.ts` +
+  `Modals.tsx` add the 4th create mode 「让 AI 生成初始工作流」 which inserts the
+  `canvas_create_board` prompt through `insertIntoComposer`;
+  `automation-presets.ts` + `AutomationRulesEditor.tsx` add preset chips
+  (failed / blocked as two rules — `||` is inert —, ready, waiting_review),
+  custom expression validation, session picker, per-rule switch and two-step
+  delete, wiring `set_automation` through `CollabSettingsModal`;
+  new CSS modules `styles/{frontier,automation-rules}.css`.
+  Docs: DETAIL/README updated; tool count and test matrix unchanged (8 tools).
 - Phase 3 SVG workbench: `SvgEditorModal.tsx` (full-viewport `.cc-svg-editor`
   fixed overlay inside `.cc-root`, z-index 90; inline sanitized SVG DOM,
   layers/inspector/undo/source/save/conflict/AI handoff), pure helpers in
