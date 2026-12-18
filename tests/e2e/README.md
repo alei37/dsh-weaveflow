@@ -13,6 +13,7 @@ headless Chrome (raw CDP, no Playwright).
 | `tests/e2e/lib/cdp.mjs` | Minimal Chrome DevTools Protocol driver over Node's built-in `WebSocket` (launch headless Chrome, navigate, evaluate, wait, cookies, console/exceptions) |
 | `tests/e2e/last-run.json` | Machine-readable result of the most recent full run (written with `--report`; gitignored, contains local paths) |
 | `tests/e2e/drag-stability.mjs` | Focused regression: drags a group frame aligned inside React Flow's 40px auto-pan band and asserts the viewport never moves (`node tests/e2e/drag-stability.mjs --url=http://127.0.0.1:3080`) |
+| `tests/e2e/perf-canvas.mjs` | Canvas performance benchmark: deterministic 100-node / 150-edge / 6-group / 10-sticky fixture, measures click→paint, drag/zoom/pan frame intervals, selection DOM mutations; appends a baseline/after table to `docs/e2e-report.md` §14 (`node tests/e2e/perf-canvas.mjs --label=before`) |
 
 ## Run
 
@@ -28,6 +29,10 @@ node scripts/e2e.mjs --phase=api --agent-flow --keep-data
 
 # only the headless-browser layer
 node scripts/e2e.mjs --phase=ui
+
+# canvas performance baseline / after-refactor comparison (writes §14 of docs/e2e-report.md)
+node tests/e2e/perf-canvas.mjs --label=before
+node tests/e2e/perf-canvas.mjs --label=after
 ```
 
 Optional env/args:

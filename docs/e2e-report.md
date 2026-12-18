@@ -325,3 +325,1226 @@ node tests/e2e/perf-bench.mjs
   - 透明 SVG 封面在深色下垫 `rgb(233,237,244)` 浅底并 `brightness(0.94)`，浅色保持 `rgb(241,243,247)`；
   - 三种宽度顶栏均 44px 单行、0 横向溢出，菜单层清晰可辨；全程 0 console error。
 - **截图**：`/home/ljl/dsh/forfun/weaveflow-previews/stage8-dark-{480,760,1440}-{light,dark}.png`、`stage8-dark-stickies-1440.png`、`stage8-dark-focus-1440.png`。
+
+---
+
+## 14. 画布性能基准
+
+可复跑的画布性能基准（`tests/e2e/perf-canvas.mjs`，零依赖 CDP harness）。用于 Stage 9 画布渲染重构的前后对比；数值为 headless Chrome 单机实测，性能项仅供参考，功能断言决定退出码。
+
+### 14.1 口径
+
+- **点击 → 绘制**：CDP `Input.dispatchMouseEvent` 按下/抬起卡片，页面内从真实 `pointerup` 到双 `requestAnimationFrame`（含 2 个帧周期）的耗时；30 张不同卡片（跨 6 个分组）。
+- **点击首帧**：同一事件到首个 `requestAnimationFrame` 的耗时（不含双帧等待）。
+- **单次点击 DOM 变更**：`.react-flow__viewport` 上的 `MutationObserver`（childList + attributes + characterData）在点击窗口内记录的 mutation 条数，近似表示选择态重渲染规模。
+- **拖拽帧间隔**：卡片拖 40px / 8 步（16ms 间隔），页面内常驻 rAF 采样器记录帧时间戳；4 次拖拽合并统计，并记录拖拽期间视口 `transform` 的帧间最大跳变。
+- **缩放/平移 FPS**：60 次滚轮（缩出 30 → 缩入 30，deltaY=±18）与 40 次中键拖拽移动（两轮），`FPS = 1000 / 中位帧间隔`。
+- 固定面板 480×860（真实侧栏宽度），画布字体/缩放策略与生产一致；夹具每次运行删除重建，节点 id/坐标/状态/边完全确定。
+- 点击前会先点空白画布取消选中（该构建的单选会触发「依赖链聚焦」，是否已有选中会显著影响 mutation 条数，因此以中位/P95 同时报告；该指标为参考量，不作为通过条件）。
+
+> 解读：全量渲染（≤150 节点）时，选中任意节点会让「依赖链暗化」作用于其余全部卡片/连线，DOM 变更计数与「当时是否已有选中」高度相关，不能单独当作重渲染次数；React 层稳定性以 `tests/web-ui/stage10-canvas-perf.test.ts` 的对象引用断言为准。真正反映体感的是点击→绘制 P95 与拖拽/缩放/平移帧 P95（见 14.3 表）。
+
+### 14.2 基线（重构前，`label=before`，2026-12-19 00:44:22）
+
+- 环境：commit `4c9e687` · 共享 dist/client `5,163,106 B` @ `2026-12-19 00:39:55` · Chrome Chrome/158.0.8127.88 · DSH `http://127.0.0.1:3081` · 面板 480×860 · 实际客户端 bundle 为 `/tmp/wf-pre/dist/client/client.js`（5,094,594 B，sha256 71ed7cbe573d6fcc…）
+- 说明：基线通过 `--client-bundle=` 经 CDP `Fetch` 仅替换 `dsh-weaveflow/client.js` 返回体（同一旧提交构建）；Host、其他插件与页面壳均未替换。
+- 夹具：100 节点 / 150 边（40 条带标签）/ 6 分组 / 10 便签；工作区 `/tmp/weaveflow-perf-ws`；画板 `e2e-perf-canvas`；夹具构建 2595 ms
+- 渲染规模：`.cc-rf-card-node` = 100，`.react-flow__node` = 116，`.react-flow__edge` = 150
+
+| 指标 | 样本 | 中位 | P95 | 最大 | 口径 |
+| --- | --- | --- | --- | --- | --- |
+| 点击 → 绘制（ms） | 30 | 21.1 | 51.8 | 81.6 |  pointerup → 双 rAF（含 2 帧） |
+| 点击首帧（ms） | 30 | 4 | 20.2 | 31.6 |  pointerup → 首个 rAF |
+| 单次点击视图 DOM 变更（条） | 30 | 89 | 375 | 383 |  MutationObserver：childList+attributes+characterData |
+| 拖拽帧间隔（ms） | 74 | 16.7 | 33.3 | 50.1 |  40px / 8 步 × 4 次 |
+| 拖拽期间视口 transform 跳变（px） | — | — | — | 0 |  应保持 0（auto-pan 关闭） |
+| 滚轮缩放帧间隔（ms） | 559 | 16.7 | 33.3 | 216.6 |  60 事件，FPS 59.9 |
+| 中键平移帧间隔（ms） | 146 | 16.7 | 33.4 | 83.3 |  40 移动 × 2 轮，FPS 59.9 |
+| 渲染卡片数（DOM） | — | 100 / 116 | — | — |  卡片 / 全部 React Flow 节点 |
+
+### 14.3 重构后（`label=after`，2026-12-19 01:02:31）
+
+- 环境：commit `4c9e687` · 共享 dist/client `5,162,797 B` @ `2026-12-19 00:55:35` · Chrome Chrome/158.0.8127.88 · DSH `http://127.0.0.1:3081` · 面板 480×860
+- 夹具：100 节点 / 150 边（40 条带标签）/ 6 分组 / 10 便签；工作区 `/tmp/weaveflow-perf-ws`；画板 `e2e-perf-canvas`；夹具构建 528 ms
+- 渲染规模：`.cc-rf-card-node` = 100，`.react-flow__node` = 116（按需渲染后 DOM 节点数会小于夹具规模）
+
+| 指标 | 样本 | 中位 | P95 | 最大 | 口径 | 对比基线 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 点击 → 绘制（ms） | 30 | 24.9 | 28 | 28.2 |  pointerup → 双 rAF（含 2 帧） | 相对基线：+18.0% / P95 -45.9% |
+| 点击首帧（ms） | 30 | 8.3 | 11.4 | 11.7 |  pointerup → 首个 rAF | 相对基线：+107.5% / P95 -43.6% |
+| 单次点击视图 DOM 变更（条） | 30 | 304 | 305 | 305 |  MutationObserver：childList+attributes+characterData | 相对基线：+241.6% / P95 -18.7% |
+| 拖拽帧间隔（ms） | 78 | 16.7 | 16.8 | 33.3 |  40px / 8 步 × 4 次 | 相对基线：0.0% / P95 -49.5% |
+| 拖拽期间视口 transform 跳变（px） | — | — | — | 0 |  应保持 0（auto-pan 关闭） | 相对基线：— / P95 — |
+| 滚轮缩放帧间隔（ms） | 530 | 16.7 | 16.8 | 116.7 |  60 事件，FPS 59.9 | 相对基线：0.0% / P95 -49.5% |
+| 中键平移帧间隔（ms） | 158 | 16.7 | 16.7 | 50 |  40 移动 × 2 轮，FPS 59.9 | 相对基线：0.0% / P95 -50.0% |
+| 渲染卡片数（DOM） | — | 100 / 116 | — | — |  卡片 / 全部 React Flow 节点 | 相对基线：— / P95 — |
+
+### 14.4 功能断言（决定退出码）
+
+**`label=before` · 2026-12-19 00:44:22 · PASS**
+
+- ✅ 画布已渲染节点（非空白）
+- ✅ 卡片渲染数量 > 0
+- ✅ 100 张卡片全部渲染（当前 onlyRenderVisibleElements=false）
+- ✅ 拖拽卡片时视口 transform 不变（auto-pan 仍关闭）
+- ✅ 拖拽后卡片仍跟随指针移动
+- ✅ 30 次卡片点击均命中并完成绘制
+- ✅ 中键拖拽仍能平移画布
+- ✅ 滚轮仍能缩放画布
+- ✅ 无 console error / 未捕获异常
+
+**`label=after` · 2026-12-19 01:02:31 · PASS**
+
+- ✅ 画布已渲染节点（非空白）
+- ✅ 卡片渲染数量 > 0
+- ✅ 100 张卡片全部渲染（当前 onlyRenderVisibleElements=false）
+- ✅ 拖拽卡片时视口 transform 不变（auto-pan 仍关闭）
+- ✅ 拖拽后卡片仍跟随指针移动
+- ✅ 30 次卡片点击均命中并完成绘制
+- ✅ 中键拖拽仍能平移画布
+- ✅ 滚轮仍能缩放画布
+- ✅ 无 console error / 未捕获异常
+
+### 14.5 截图（本地证据，不纳入 Git）
+
+- `tests/e2e/screenshots/stage9-perf-click.png`：点击选中态
+- `tests/e2e/screenshots/stage9-perf-pan.png`：缩放/平移后
+
+### 14.6 复现
+
+```bash
+# 前置：dsh web 已运行 + 插件已安装/构建（pnpm build）
+node tests/e2e/perf-canvas.mjs                    # 基线（label=before）
+node tests/e2e/perf-canvas.mjs --label=after      # 重构后，自动对比基线
+node tests/e2e/perf-canvas.mjs --url=http://127.0.0.1:3080 --no-report --json
+
+# 共享工作树已被重构重构建时，仍可复测重构前基线（示例：4c9e687）
+git archive 4c9e687 | tar -x -C /tmp/wf-pre && ln -s "$PWD/node_modules" /tmp/wf-pre/node_modules
+ln -s "$PWD/packages/core/node_modules" /tmp/wf-pre/packages/core/node_modules
+ln -s "$PWD/packages/web-ui/node_modules" /tmp/wf-pre/packages/web-ui/node_modules
+(cd /tmp/wf-pre && node scripts/build.mjs)
+node tests/e2e/perf-canvas.mjs --label=before --client-bundle=/tmp/wf-pre/dist/client/client.js
+```
+
+可选环境变量：`DSH_E2E_URL`、`DSH_E2E_TOKEN`、`DSH_E2E_CHROME`、`DSH_E2E_WORKSPACE`、`DSH_E2E_SESSION`、`DSH_E2E_PERF_BOARD`。夹具默认建在 `/tmp/weaveflow-perf-ws`，只操作该工作区的 `e2e-perf-canvas` 画板。
+
+`--client-bundle=<path>` 仅通过 CDP `Fetch` 拦截 `dsh-weaveflow/client.js` 请求并用指定构建替换返回体（Host、其他插件与页面壳不变），用于在共享工作树被并发重构重构建后仍可对比同一提交的旧客户端。
+
+- 注意：本项目画布依赖真实 `dsh web` 会话；headless Chrome 通过启动令牌换 Cookie 登录，不改动用户会话与画板。
+- 注意：单机 headless 数值受 CPU 调度与后台负载影响，比较「同一构建内基线与重构后」时应使用同一台机器、同一 Chrome 版本；建议各跑 2 次取中位。
+
+<!-- perf-json:start -->
+```json
+{
+  "updatedAt": "2026-12-19 01:02:31",
+  "runs": {
+    "before": {
+      "label": "before",
+      "at": "2026-12-19 00:44:22",
+      "commit": "4c9e687",
+      "server": "http://127.0.0.1:3081",
+      "chrome": "Chrome/158.0.8127.88",
+      "node": "v26.15.0",
+      "platform": "linux x64",
+      "panel": {
+        "width": 480,
+        "height": 860
+      },
+      "workspace": "/tmp/weaveflow-perf-ws",
+      "boardId": "e2e-perf-canvas",
+      "sessionId": "session-e2e-perf-0001",
+      "clientBytes": 5163106,
+      "clientMtime": "2026-12-19 00:39:55",
+      "clientBundle": {
+        "path": "/tmp/wf-pre/dist/client/client.js",
+        "bytes": 5094594,
+        "sha256Prefix": "71ed7cbe573d6fcc"
+      },
+      "fixture": {
+        "nodes": 100,
+        "edges": 150,
+        "groups": 6,
+        "stickies": 10,
+        "labeledEdges": 40,
+        "setupMs": 2595
+      },
+      "rendered": {
+        "cards": 100,
+        "nodes": 116,
+        "edges": 150,
+        "stickies": 10,
+        "groups": 6
+      },
+      "renderedAfter": {
+        "cards": 100,
+        "nodes": 116,
+        "edges": 150,
+        "stickies": 10,
+        "groups": 6
+      },
+      "click": {
+        "samples": 30,
+        "paintMs": {
+          "n": 30,
+          "min": 16.6,
+          "median": 21.1,
+          "p95": 51.8,
+          "max": 81.6,
+          "mean": 25.2
+        },
+        "firstFrameMs": {
+          "n": 30,
+          "min": -13.1,
+          "median": 4,
+          "p95": 20.2,
+          "max": 31.6,
+          "mean": 4.7
+        },
+        "mutations": {
+          "n": 30,
+          "min": 15,
+          "median": 89,
+          "p95": 375,
+          "max": 383,
+          "mean": 144.8
+        },
+        "samplesDetail": [
+          {
+            "id": "perf_012",
+            "hit": "cc-card-summary",
+            "paintMs": 21.4,
+            "firstFrameMs": 4.9,
+            "mutations": 304,
+            "cleared": true,
+            "selectedBefore": 0,
+            "selectedAfter": 1
+          },
+          {
+            "id": "perf_018",
+            "hit": "cc-card-reason-text",
+            "paintMs": 20.3,
+            "firstFrameMs": 3.7,
+            "mutations": 304,
+            "cleared": true,
+            "selectedBefore": 0,
+            "selectedAfter": 1
+          },
+          {
+            "id": "perf_078",
+            "hit": "cc-card-summary",
+            "paintMs": 23.2,
+            "firstFrameMs": 6.6,
+            "mutations": 28,
+            "cleared": false,
+            "selectedBefore": 1,
+            "selectedAfter": 1
+          },
+          {
+            "id": "perf_084",
+            "hit": "cc-card-summary",
+            "paintMs": 21.3,
+            "firstFrameMs": 4.7,
+            "mutations": 28,
+            "cleared": false,
+            "selectedBefore": 1,
+            "selectedAfter": 1
+          },
+          {
+            "id": "perf_090",
+            "hit": "cc-card-reason-text",
+            "paintMs": 19.8,
+            "firstFrameMs": 3.2,
+            "mutations": 28,
+            "cleared": false,
+            "selectedBefore": 1,
+            "selectedAfter": 1
+          },
+          {
+            "id": "perf_096",
+            "hit": "cc-card-summary",
+            "paintMs": 24.1,
+            "firstFrameMs": 7.4,
+            "mutations": 305,
+            "cleared": true,
+            "selectedBefore": 0,
+            "selectedAfter": 1
+          },
+          {
+            "id": "perf_025",
+            "hit": "cc-card-main",
+            "paintMs": 20.5,
+            "firstFrameMs": 3.9,
+            "mutations": 93,
+            "cleared": false,
+            "selectedBefore": 1,
+            "selectedAfter": 1
+          },
+          {
+            "id": "perf_031",
+            "hit": "cc-card-reason-text",
+            "paintMs": 21.9,
+            "firstFrameMs": 5.3,
+            "mutations": 89,
+            "cleared": false,
+            "selectedBefore": 1,
+            "selectedAfter": 1
+          },
+          {
+            "id": "perf_037",
+            "hit": "cc-card-summary",
+            "paintMs": 21.1,
+            "firstFrameMs": 4.6,
+            "mutations": 89,
+            "cleared": false,
+            "selectedBefore": 1,
+            "selectedAfter": 1
+          },
+          {
+            "id": "perf_043",
+            "hit": "cc-card-summary",
+            "paintMs": 20,
+            "firstFrameMs": 3.4,
+            "mutations": 89,
+            "cleared": false,
+            "selectedBefore": 1,
+            "selectedAfter": 1
+          },
+          {
+            "id": "perf_050",
+            "hit": "cc-card-summary",
+            "paintMs": 22,
+            "firstFrameMs": 5.5,
+            "mutations": 239,
+            "cleared": false,
+            "selectedBefore": 1,
+            "selectedAfter": 1
+          },
+          {
+            "id": "perf_056",
+            "hit": "cc-card-summary",
+            "paintMs": 16.6,
+            "firstFrameMs": 0,
+            "mutations": 28,
+            "cleared": false,
+            "selectedBefore": 1,
+            "selectedAfter": 1
+          },
+          {
+            "id": "perf_062",
+            "hit": "cc-card-main",
+            "paintMs": 18.3,
+            "firstFrameMs": 1.8,
+            "mutations": 28,
+            "cleared": false,
+            "selectedBefore": 1,
+            "selectedAfter": 1
+          },
+          {
+            "id": "perf_068",
+            "hit": "cc-card-summary",
+            "paintMs": 22.2,
+            "firstFrameMs": 5.6,
+            "mutations": 231,
+            "cleared": false,
+            "selectedBefore": 1,
+            "selectedAfter": 1
+          },
+          {
+            "id": "perf_003",
+            "hit": "cc-card-main",
+            "paintMs": 21.9,
+            "firstFrameMs": 5.3,
+            "mutations": 304,
+            "cleared": true,
+            "selectedBefore": 0,
+            "selectedAfter": 1
+          },
+          {
+            "id": "perf_009",
+            "hit": "cc-card-summary",
+            "paintMs": 36.9,
+            "firstFrameMs": 20.2,
+            "mutations": 239,
+            "cleared": false,
+            "selectedBefore": 1,
+            "selectedAfter": 1
+          },
+          {
+            "id": "perf_015",
+            "hit": "cc-card-summary",
+            "paintMs": 81.6,
+            "firstFrameMs": 31.6,
+            "mutations": 383,
+            "cleared": false,
+            "selectedBefore": 1,
+            "selectedAfter": 1
+          },
+          {
+            "id": "perf_021",
+            "hit": "cc-card-summary",
+            "paintMs": 20.1,
+            "firstFrameMs": 3.4,
+            "mutations": 93,
+            "cleared": false,
+            "selectedBefore": 1,
+            "selectedAfter": 1
+          },
+          {
+            "id": "perf_075",
+            "hit": "cc-card-summary",
+            "paintMs": 20.8,
+            "firstFrameMs": 4.1,
+            "mutations": 15,
+            "cleared": true,
+            "selectedBefore": 0,
+            "selectedAfter": 1
+          },
+          {
+            "id": "perf_081",
+            "hit": "cc-card-main",
+            "paintMs": 20.1,
+            "firstFrameMs": 3.5,
+            "mutations": 17,
+            "cleared": false,
+            "selectedBefore": 1,
+            "selectedAfter": 1
+          },
+          {
+            "id": "perf_087",
+            "hit": "cc-card-main",
+            "paintMs": 18.7,
+            "firstFrameMs": 2.1,
+            "mutations": 28,
+            "cleared": false,
+            "selectedBefore": 1,
+            "selectedAfter": 1
+          },
+          {
+            "id": "perf_093",
+            "hit": "cc-card-summary",
+            "paintMs": 20.1,
+            "firstFrameMs": -13.1,
+            "mutations": 229,
+            "cleared": false,
+            "selectedBefore": 1,
+            "selectedAfter": 1
+          },
+          {
+            "id": "perf_028",
+            "hit": "cc-card-summary",
+            "paintMs": 20.4,
+            "firstFrameMs": 3.8,
+            "mutations": 89,
+            "cleared": false,
+            "selectedBefore": 1,
+            "selectedAfter": 1
+          },
+          {
+            "id": "perf_034",
+            "hit": "cc-card-main",
+            "paintMs": 39.7,
+            "firstFrameMs": 6.4,
+            "mutations": 375,
+            "cleared": false,
+            "selectedBefore": 1,
+            "selectedAfter": 1
+          },
+          {
+            "id": "perf_040",
+            "hit": "cc-card-summary",
+            "paintMs": 29.9,
+            "firstFrameMs": -3.4,
+            "mutations": 85,
+            "cleared": false,
+            "selectedBefore": 1,
+            "selectedAfter": 1
+          },
+          {
+            "id": "perf_046",
+            "hit": "cc-card-reason-text",
+            "paintMs": 17.1,
+            "firstFrameMs": 0.5,
+            "mutations": 78,
+            "cleared": false,
+            "selectedBefore": 1,
+            "selectedAfter": 1
+          },
+          {
+            "id": "perf_053",
+            "hit": "cc-card-main",
+            "paintMs": 51.8,
+            "firstFrameMs": 1.8,
+            "mutations": 231,
+            "cleared": false,
+            "selectedBefore": 1,
+            "selectedAfter": 1
+          },
+          {
+            "id": "perf_059",
+            "hit": "cc-card-main",
+            "paintMs": 21.7,
+            "firstFrameMs": 5.1,
+            "mutations": 239,
+            "cleared": false,
+            "selectedBefore": 1,
+            "selectedAfter": 1
+          },
+          {
+            "id": "perf_065",
+            "hit": "cc-card-summary",
+            "paintMs": 20.6,
+            "firstFrameMs": 4,
+            "mutations": 27,
+            "cleared": false,
+            "selectedBefore": 1,
+            "selectedAfter": 1
+          },
+          {
+            "id": "perf_071",
+            "hit": "cc-card-summary",
+            "paintMs": 21.6,
+            "firstFrameMs": 5,
+            "mutations": 28,
+            "cleared": false,
+            "selectedBefore": 1,
+            "selectedAfter": 1
+          }
+        ]
+      },
+      "drag": {
+        "runs": 4,
+        "frames": {
+          "n": 74,
+          "min": 16.5,
+          "median": 16.7,
+          "p95": 33.3,
+          "max": 50.1,
+          "mean": 19.1
+        },
+        "viewportJumpMaxPx": 0,
+        "viewportMoved": false,
+        "screenDx": [
+          35,
+          35,
+          35,
+          35
+        ]
+      },
+      "zoom": {
+        "events": 60,
+        "intervals": {
+          "n": 559,
+          "min": 16.5,
+          "median": 16.7,
+          "p95": 33.3,
+          "max": 216.6,
+          "mean": 18.9
+        },
+        "fps": 59.9,
+        "droppedFrames": 38,
+        "zoomChanged": true,
+        "zoomSpan": [
+          0.453,
+          0.453
+        ],
+        "zoomRange": [
+          {
+            "from": 0.86,
+            "to": 0.86
+          },
+          {
+            "from": 0.86,
+            "to": 0.86
+          }
+        ],
+        "longTasks": {
+          "n": 5,
+          "min": 69,
+          "median": 165,
+          "p95": 227,
+          "max": 227,
+          "mean": 160.2
+        }
+      },
+      "pan": {
+        "moves": 80,
+        "intervals": {
+          "n": 146,
+          "min": 16.6,
+          "median": 16.7,
+          "p95": 33.4,
+          "max": 83.3,
+          "mean": 20.3
+        },
+        "fps": 59.9,
+        "droppedFrames": 23,
+        "panned": true,
+        "movePx": [
+          58,
+          58
+        ],
+        "longTasks": {
+          "n": 4,
+          "min": 74,
+          "median": 75,
+          "p95": 85,
+          "max": 85,
+          "mean": 78
+        }
+      },
+      "longTasks": {
+        "zoom": {
+          "n": 5,
+          "min": 69,
+          "median": 165,
+          "p95": 227,
+          "max": 227,
+          "mean": 160.2
+        },
+        "pan": {
+          "n": 4,
+          "min": 74,
+          "median": 75,
+          "p95": 85,
+          "max": 85,
+          "mean": 78
+        }
+      },
+      "checks": [
+        {
+          "label": "画布已渲染节点（非空白）",
+          "pass": true,
+          "detail": {
+            "cards": 100,
+            "nodes": 116
+          }
+        },
+        {
+          "label": "卡片渲染数量 > 0",
+          "pass": true,
+          "detail": {
+            "cards": 100
+          }
+        },
+        {
+          "label": "100 张卡片全部渲染（当前 onlyRenderVisibleElements=false）",
+          "pass": true,
+          "detail": {
+            "cards": 100
+          }
+        },
+        {
+          "label": "拖拽卡片时视口 transform 不变（auto-pan 仍关闭）",
+          "pass": true,
+          "detail": {
+            "moved": false,
+            "jumpPx": 0
+          }
+        },
+        {
+          "label": "拖拽后卡片仍跟随指针移动",
+          "pass": true,
+          "detail": {
+            "screenDx": [
+              35,
+              35,
+              35,
+              35
+            ]
+          }
+        },
+        {
+          "label": "30 次卡片点击均命中并完成绘制",
+          "pass": true,
+          "detail": {
+            "samples": 30
+          }
+        },
+        {
+          "label": "中键拖拽仍能平移画布",
+          "pass": true
+        },
+        {
+          "label": "滚轮仍能缩放画布",
+          "pass": true,
+          "detail": {
+            "zoomRange": [
+              {
+                "from": 0.86,
+                "to": 0.86
+              },
+              {
+                "from": 0.86,
+                "to": 0.86
+              }
+            ]
+          }
+        },
+        {
+          "label": "无 console error / 未捕获异常",
+          "pass": true,
+          "detail": {
+            "errors": [],
+            "exceptions": []
+          }
+        }
+      ],
+      "pass": true,
+      "elapsedMs": 114346,
+      "notes": []
+    },
+    "after": {
+      "label": "after",
+      "at": "2026-12-19 01:02:31",
+      "commit": "4c9e687",
+      "server": "http://127.0.0.1:3081",
+      "chrome": "Chrome/158.0.8127.88",
+      "node": "v26.15.0",
+      "platform": "linux x64",
+      "panel": {
+        "width": 480,
+        "height": 860
+      },
+      "workspace": "/tmp/weaveflow-perf-ws",
+      "boardId": "e2e-perf-canvas",
+      "sessionId": "session-e2e-perf-0001",
+      "clientBytes": 5162797,
+      "clientMtime": "2026-12-19 00:55:35",
+      "clientBundle": null,
+      "fixture": {
+        "nodes": 100,
+        "edges": 150,
+        "groups": 6,
+        "stickies": 10,
+        "labeledEdges": 40,
+        "setupMs": 528
+      },
+      "rendered": {
+        "cards": 100,
+        "nodes": 116,
+        "edges": 150,
+        "stickies": 10,
+        "groups": 6
+      },
+      "renderedAfter": {
+        "cards": 100,
+        "nodes": 116,
+        "edges": 150,
+        "stickies": 10,
+        "groups": 6
+      },
+      "click": {
+        "samples": 30,
+        "paintMs": {
+          "n": 30,
+          "min": 14.7,
+          "median": 24.9,
+          "p95": 28,
+          "max": 28.2,
+          "mean": 24.1
+        },
+        "firstFrameMs": {
+          "n": 30,
+          "min": 0,
+          "median": 8.3,
+          "p95": 11.4,
+          "max": 11.7,
+          "mean": 7.6
+        },
+        "mutations": {
+          "n": 30,
+          "min": 13,
+          "median": 304,
+          "p95": 305,
+          "max": 305,
+          "mean": 236.3
+        },
+        "samplesDetail": [
+          {
+            "id": "perf_012",
+            "hit": "cc-card-summary",
+            "paintMs": 28,
+            "firstFrameMs": 11.4,
+            "mutations": 304,
+            "cleared": true,
+            "selectedBefore": 0,
+            "selectedAfter": 1
+          },
+          {
+            "id": "perf_018",
+            "hit": "cc-card-main",
+            "paintMs": 28.2,
+            "firstFrameMs": 11.7,
+            "mutations": 304,
+            "cleared": true,
+            "selectedBefore": 0,
+            "selectedAfter": 1
+          },
+          {
+            "id": "perf_078",
+            "hit": "cc-card-summary",
+            "paintMs": 26.7,
+            "firstFrameMs": 10.1,
+            "mutations": 303,
+            "cleared": true,
+            "selectedBefore": 0,
+            "selectedAfter": 1
+          },
+          {
+            "id": "perf_084",
+            "hit": "cc-card-summary",
+            "paintMs": 23,
+            "firstFrameMs": 6.4,
+            "mutations": 305,
+            "cleared": true,
+            "selectedBefore": 0,
+            "selectedAfter": 1
+          },
+          {
+            "id": "perf_090",
+            "hit": "cc-card-main",
+            "paintMs": 25.3,
+            "firstFrameMs": 8.7,
+            "mutations": 303,
+            "cleared": true,
+            "selectedBefore": 0,
+            "selectedAfter": 1
+          },
+          {
+            "id": "perf_096",
+            "hit": "cc-card-summary",
+            "paintMs": 14.7,
+            "firstFrameMs": 0,
+            "mutations": 15,
+            "cleared": true,
+            "selectedBefore": 0,
+            "selectedAfter": 1
+          },
+          {
+            "id": "perf_025",
+            "hit": "cc-card-main",
+            "paintMs": 27.4,
+            "firstFrameMs": 10.8,
+            "mutations": 303,
+            "cleared": true,
+            "selectedBefore": 0,
+            "selectedAfter": 1
+          },
+          {
+            "id": "perf_031",
+            "hit": "cc-card-main",
+            "paintMs": 23.4,
+            "firstFrameMs": 6.8,
+            "mutations": 305,
+            "cleared": true,
+            "selectedBefore": 0,
+            "selectedAfter": 1
+          },
+          {
+            "id": "perf_037",
+            "hit": "cc-card-summary",
+            "paintMs": 27.4,
+            "firstFrameMs": 10.8,
+            "mutations": 304,
+            "cleared": true,
+            "selectedBefore": 0,
+            "selectedAfter": 1
+          },
+          {
+            "id": "perf_043",
+            "hit": "cc-card-summary",
+            "paintMs": 24.3,
+            "firstFrameMs": 7.7,
+            "mutations": 304,
+            "cleared": true,
+            "selectedBefore": 0,
+            "selectedAfter": 1
+          },
+          {
+            "id": "perf_050",
+            "hit": "cc-card-summary",
+            "paintMs": 20.1,
+            "firstFrameMs": 3.5,
+            "mutations": 304,
+            "cleared": true,
+            "selectedBefore": 0,
+            "selectedAfter": 1
+          },
+          {
+            "id": "perf_056",
+            "hit": "cc-card-summary",
+            "paintMs": 19.6,
+            "firstFrameMs": 3.1,
+            "mutations": 14,
+            "cleared": true,
+            "selectedBefore": 0,
+            "selectedAfter": 1
+          },
+          {
+            "id": "perf_062",
+            "hit": "cc-card-main",
+            "paintMs": 27.1,
+            "firstFrameMs": 10.5,
+            "mutations": 304,
+            "cleared": true,
+            "selectedBefore": 0,
+            "selectedAfter": 1
+          },
+          {
+            "id": "perf_068",
+            "hit": "cc-card-summary",
+            "paintMs": 17.8,
+            "firstFrameMs": 1.3,
+            "mutations": 14,
+            "cleared": true,
+            "selectedBefore": 0,
+            "selectedAfter": 1
+          },
+          {
+            "id": "perf_003",
+            "hit": "cc-card-main",
+            "paintMs": 25.4,
+            "firstFrameMs": 8.8,
+            "mutations": 304,
+            "cleared": true,
+            "selectedBefore": 0,
+            "selectedAfter": 1
+          },
+          {
+            "id": "perf_009",
+            "hit": "cc-card-summary",
+            "paintMs": 14.8,
+            "firstFrameMs": 0,
+            "mutations": 14,
+            "cleared": true,
+            "selectedBefore": 0,
+            "selectedAfter": 1
+          },
+          {
+            "id": "perf_015",
+            "hit": "cc-card-summary",
+            "paintMs": 27.1,
+            "firstFrameMs": 10.5,
+            "mutations": 305,
+            "cleared": true,
+            "selectedBefore": 0,
+            "selectedAfter": 1
+          },
+          {
+            "id": "perf_021",
+            "hit": "cc-card-summary",
+            "paintMs": 21.6,
+            "firstFrameMs": 5.1,
+            "mutations": 304,
+            "cleared": true,
+            "selectedBefore": 0,
+            "selectedAfter": 1
+          },
+          {
+            "id": "perf_075",
+            "hit": "cc-card-summary",
+            "paintMs": 26.1,
+            "firstFrameMs": 9.5,
+            "mutations": 305,
+            "cleared": true,
+            "selectedBefore": 0,
+            "selectedAfter": 1
+          },
+          {
+            "id": "perf_081",
+            "hit": "cc-card-main",
+            "paintMs": 23.6,
+            "firstFrameMs": 7.1,
+            "mutations": 303,
+            "cleared": true,
+            "selectedBefore": 0,
+            "selectedAfter": 1
+          },
+          {
+            "id": "perf_087",
+            "hit": "cc-card-main",
+            "paintMs": 21.3,
+            "firstFrameMs": 4.7,
+            "mutations": 304,
+            "cleared": true,
+            "selectedBefore": 0,
+            "selectedAfter": 1
+          },
+          {
+            "id": "perf_093",
+            "hit": "cc-card-summary",
+            "paintMs": 26.9,
+            "firstFrameMs": 10.2,
+            "mutations": 14,
+            "cleared": true,
+            "selectedBefore": 0,
+            "selectedAfter": 1
+          },
+          {
+            "id": "perf_028",
+            "hit": "cc-card-summary",
+            "paintMs": 26.9,
+            "firstFrameMs": 10.3,
+            "mutations": 305,
+            "cleared": true,
+            "selectedBefore": 0,
+            "selectedAfter": 1
+          },
+          {
+            "id": "perf_034",
+            "hit": "cc-card-main",
+            "paintMs": 26.9,
+            "firstFrameMs": 10.3,
+            "mutations": 13,
+            "cleared": true,
+            "selectedBefore": 0,
+            "selectedAfter": 1
+          },
+          {
+            "id": "perf_040",
+            "hit": "cc-card-summary",
+            "paintMs": 25.9,
+            "firstFrameMs": 9.3,
+            "mutations": 305,
+            "cleared": true,
+            "selectedBefore": 0,
+            "selectedAfter": 1
+          },
+          {
+            "id": "perf_046",
+            "hit": "cc-card-main",
+            "paintMs": 24.8,
+            "firstFrameMs": 8.1,
+            "mutations": 303,
+            "cleared": true,
+            "selectedBefore": 0,
+            "selectedAfter": 1
+          },
+          {
+            "id": "perf_053",
+            "hit": "cc-card-main",
+            "paintMs": 24.7,
+            "firstFrameMs": 8.1,
+            "mutations": 304,
+            "cleared": true,
+            "selectedBefore": 0,
+            "selectedAfter": 1
+          },
+          {
+            "id": "perf_059",
+            "hit": "cc-card-main",
+            "paintMs": 25.8,
+            "firstFrameMs": 9.2,
+            "mutations": 14,
+            "cleared": true,
+            "selectedBefore": 0,
+            "selectedAfter": 1
+          },
+          {
+            "id": "perf_065",
+            "hit": "cc-card-summary",
+            "paintMs": 22.4,
+            "firstFrameMs": 5.7,
+            "mutations": 303,
+            "cleared": true,
+            "selectedBefore": 0,
+            "selectedAfter": 1
+          },
+          {
+            "id": "perf_071",
+            "hit": "cc-card-summary",
+            "paintMs": 24.9,
+            "firstFrameMs": 8.3,
+            "mutations": 304,
+            "cleared": true,
+            "selectedBefore": 0,
+            "selectedAfter": 1
+          }
+        ]
+      },
+      "drag": {
+        "runs": 4,
+        "frames": {
+          "n": 78,
+          "min": 16.5,
+          "median": 16.7,
+          "p95": 16.8,
+          "max": 33.3,
+          "mean": 16.9
+        },
+        "viewportJumpMaxPx": 0,
+        "viewportMoved": false,
+        "screenDx": [
+          35.3,
+          35.3,
+          35.3,
+          35.3
+        ]
+      },
+      "zoom": {
+        "events": 60,
+        "intervals": {
+          "n": 530,
+          "min": 16.5,
+          "median": 16.7,
+          "p95": 16.8,
+          "max": 116.7,
+          "mean": 17.6
+        },
+        "fps": 59.9,
+        "droppedFrames": 12,
+        "zoomChanged": true,
+        "zoomSpan": [
+          0.453,
+          0.453
+        ],
+        "zoomRange": [
+          {
+            "from": 0.86,
+            "to": 0.86
+          },
+          {
+            "from": 0.86,
+            "to": 0.86
+          }
+        ],
+        "longTasks": {
+          "n": 4,
+          "min": 102,
+          "median": 106,
+          "p95": 122,
+          "max": 122,
+          "mean": 112
+        }
+      },
+      "pan": {
+        "moves": 80,
+        "intervals": {
+          "n": 158,
+          "min": 16.6,
+          "median": 16.7,
+          "p95": 16.7,
+          "max": 50,
+          "mean": 17.1
+        },
+        "fps": 59.9,
+        "droppedFrames": 3,
+        "panned": true,
+        "movePx": [
+          58,
+          58
+        ],
+        "longTasks": {
+          "n": 1,
+          "min": 52,
+          "median": 52,
+          "p95": 52,
+          "max": 52,
+          "mean": 52
+        }
+      },
+      "longTasks": {
+        "zoom": {
+          "n": 4,
+          "min": 102,
+          "median": 106,
+          "p95": 122,
+          "max": 122,
+          "mean": 112
+        },
+        "pan": {
+          "n": 1,
+          "min": 52,
+          "median": 52,
+          "p95": 52,
+          "max": 52,
+          "mean": 52
+        }
+      },
+      "checks": [
+        {
+          "label": "画布已渲染节点（非空白）",
+          "pass": true,
+          "detail": {
+            "cards": 100,
+            "nodes": 116
+          }
+        },
+        {
+          "label": "卡片渲染数量 > 0",
+          "pass": true,
+          "detail": {
+            "cards": 100
+          }
+        },
+        {
+          "label": "100 张卡片全部渲染（当前 onlyRenderVisibleElements=false）",
+          "pass": true,
+          "detail": {
+            "cards": 100
+          }
+        },
+        {
+          "label": "拖拽卡片时视口 transform 不变（auto-pan 仍关闭）",
+          "pass": true,
+          "detail": {
+            "moved": false,
+            "jumpPx": 0
+          }
+        },
+        {
+          "label": "拖拽后卡片仍跟随指针移动",
+          "pass": true,
+          "detail": {
+            "screenDx": [
+              35.3,
+              35.3,
+              35.3,
+              35.3
+            ]
+          }
+        },
+        {
+          "label": "30 次卡片点击均命中并完成绘制",
+          "pass": true,
+          "detail": {
+            "samples": 30
+          }
+        },
+        {
+          "label": "中键拖拽仍能平移画布",
+          "pass": true
+        },
+        {
+          "label": "滚轮仍能缩放画布",
+          "pass": true,
+          "detail": {
+            "zoomRange": [
+              {
+                "from": 0.86,
+                "to": 0.86
+              },
+              {
+                "from": 0.86,
+                "to": 0.86
+              }
+            ]
+          }
+        },
+        {
+          "label": "无 console error / 未捕获异常",
+          "pass": true,
+          "detail": {
+            "errors": [],
+            "exceptions": []
+          }
+        }
+      ],
+      "pass": true,
+      "elapsedMs": 66011,
+      "notes": []
+    }
+  }
+}
+```
+<!-- perf-json:end -->

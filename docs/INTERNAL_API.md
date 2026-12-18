@@ -542,3 +542,60 @@ Session resolution: client sends `sessionId`; host resolves `cwd` via
   `.cc-svg-open-btn`, opening via `CanvasPanelApi.openSvgEditor(nodeId, outputId,
   path)`; AI handoff calls `onSendToAi(payload)` → `CanvasPanel.sendSvgToAi`
   opens `AssignPopover` with a `node_image` reference + instruction text.
+- Stage S4 (render hot path + interaction feel): `flow.ts` is now split into a
+  *base* builder (graph/filter/thumbnail inputs only) and `flow-decorate.ts`
+  (`createFlowDecorator()`): `decorate(nodes, edges, { selectedNodeIds,
+  selectedEdgeIds, pulseNodeIds, dependency })` reuses the previous object and
+  data payload for every node/edge whose selection/pulse/dependency flags did
+  not change, so a plain click no longer rebuilds the whole graph and
+  `CardNode`/`GroupNode`/`StickyNode`/`CanvasEdge` keep referential stability
+  (guarded by `tests/web-ui/stage10-canvas-perf.test.ts`). Build options
+  `selectedNodeIds`/`selectedEdgeIds`/`pulseNodeIds`/`dependency` were removed
+  from `buildFlowElements`; selection classes are `cc-node-focus/up/down/
+  dep-related/dep-dim`, edges `cc-edge-dep-hot/dim`; pulse class stays
+  `cc-node-pulse`. `CanvasBoard` memoizes base and decorated elements separately
+  and enables `onlyRenderVisibleElements` only above **150** nodes (at 100
+  nodes the measured pan/drag frame steadiness wins over the mount saving; see
+  `docs/e2e-report.md` §14).
+- `useCanvasDrag.ts` owns drag math: `buildDragIndex(nodes, snapshot)` builds
+  the `Map<rfId, Node>`, absolute group rects and `membersByGroup` once per
+  drag; `computeDragFrame({ index, dragged, snapshot, zoom, expansions })`
+  returns `{ dx, dy, guides, targetGroupId, groupRects }` in O(N) per frame.
+  `CanvasGuides.tsx` renders the alignment lines from a `GuidesStore`
+  (`getState/subscribe/set/clear`) via `useSyncExternalStore` inside
+  `ViewportPortal`, so guide updates never re-render `CanvasBoard`.
+  `CanvasBoard.tsx` keeps only `commitDrop(list)` (op building) and wiring.
+- `optimistic.ts` (`applyOptimistic(snapshot, ops)`) + `store.patch(ops,
+  { optimistic?: boolean })` apply a local snapshot before the HTTP round-trip
+  for whitelisted single-step edits (`update_node` title/status/summary/owner/
+  next_action/blocker_reason, `set_node_layout` x/y/w/h, `update_group`,
+  `update_sticky`, `update_edge` label/condition/edge_type/from/to) and roll
+  back to the pre-optimistic snapshot when the server rejects the patch.
+- `useCanvasKeyboard.ts`: `nudgeOps(snapshot, selected, dx, dy)`,
+  `nudgeLocalNodes`, `useCanvasKeyboard(handlers)` (window keydown map:
+  Esc/menu/connect/help/Space/Delete/arrows/`?`/f/v/h/n/g/s) and
+  `useNudgeQueue(...)` — arrow nudge moves the canvas coords immediately and
+  batches all changes within a 250 ms window into ONE `set_node_layout` /
+  `set_layout` op (one rev, one undo step). Edge reconnect uses
+  `flow.ts` `reconnectPatch(oldEdge, connection)` → `update_edge` keeping the
+  old `label`/`edge_type`/`condition`; undoable like any other patch.
+- `canvas-prefs.ts` stores `PanMode = 'wheel' | 'trackpad'` under
+  `localStorage['dsh.weaveflow.panMode']` (`getPanMode/setPanMode/
+  subscribePanMode/togglePanMode`); the dock `[data-pan-mode]` button toggles it
+  and `CanvasBoard` maps it to `panOnScroll` / `zoomOnScroll` (trackpad = scroll
+  pans, Ctrl/⌘+scroll and pinch zoom).
+- Stage S5 (async catch-up + command palette): `catchup.ts`
+  (`buildCatchUp(snapshot, { unreadNodeIds, labels, now })`,
+  `catchUpCounts`, `nextCatchUpIndex`) produces ordered items
+  `unread → proposal → gate → issue`; `CatchUpBar.tsx` renders
+  `[data-cc-catchup]` (rows `.cc-catchup-row[data-kind][data-item-id]`,
+  active row `.cc-catchup-row-active`, `[data-catchup-nav=prev|next]`,
+  `[data-catchup-action=read-all|toggle]`, inline
+  `[data-catchup-gate=approve|reject]`); gate decisions go through the shared
+  `GateRejectModal` → `gate_decision` op so `BRIEFING.md`, `canvas_read` and
+  session notifications stay authoritative. `command-palette.ts` +
+  `CommandPalette.tsx` back ⌘/Ctrl+K: `[data-cc-command]`, `.cc-command-input`,
+  `.cc-command-item[data-command-id]` with groups `node|board|view|action`
+  (`view-frontier|issues|review|unread|running`, `view-list|view-canvas`,
+  `create-node`, `arrange`, `export`); node items only appear while typing.
+  `collab.ts` gains `runningNodesMatch` (append-only helper).
