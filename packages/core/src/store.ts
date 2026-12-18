@@ -2766,7 +2766,11 @@ export class WorkspaceStore {
         this.setVirtualRaw(ctx, nodeId, next);
         ctx.changes.push(`节点 ${nodeId} ${label}`);
         if (rejected && op.reopen_loop_back !== false) {
-          ctx.reopenedLoopBack = this.reopenLoopBackTargets(ctx, graphNode, rejectReason, actorLabel);
+          // A batch may reject several gates: accumulate (dedupe) instead of
+          // letting the last rejection overwrite the earlier ones.
+          for (const reopenedId of this.reopenLoopBackTargets(ctx, graphNode, rejectReason, actorLabel)) {
+            if (!ctx.reopenedLoopBack.includes(reopenedId)) ctx.reopenedLoopBack.push(reopenedId);
+          }
         }
         break;
       }

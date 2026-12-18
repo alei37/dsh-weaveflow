@@ -446,16 +446,23 @@ function briefingChangesSince(
   currentRev: number,
 ) {
   const inRange = sinceRev <= currentRev;
-  const changes = inRange
-    ? entries.filter((entry) => entry.kind === 'change' && typeof entry.rev === 'number' && entry.rev > sinceRev)
-    : [];
+  const changeEntries = entries.filter(
+    (entry): entry is ActivityEntry & { rev: number } => entry.kind === 'change' && typeof entry.rev === 'number',
+  );
+  const changes = inRange ? changeEntries.filter((entry) => entry.rev > sinceRev) : [];
   let cutoffTs = '';
   if (inRange) {
-    for (const entry of entries) {
-      if (entry.kind !== 'change' || typeof entry.rev !== 'number' || entry.rev > sinceRev) continue;
-      if (entry.ts > cutoffTs) cutoffTs = entry.ts;
+    for (const entry of changeEntries) {
+      if (entry.rev <= sinceRev && entry.ts > cutoffTs) cutoffTs = entry.ts;
     }
   }
+  // The activity window is capped (BRIEFING_SINCE_ACTIVITY_LIMIT): when the
+  // anchor rev has already rolled out of it we cannot date notes precisely, so
+  // mark the payload truncated and clamp to the oldest change still visible.
+  const truncated =
+    inRange && sinceRev > 0 && cutoffTs === '' && changeEntries.some((entry) => entry.rev > sinceRev);
+  const earliestChangeTs = changeEntries.reduce<string>((min, entry) => (min === '' || entry.ts < min ? entry.ts : min), '');
+  const lowerBound = cutoffTs !== '' ? cutoffTs : truncated ? earliestChangeTs : '';
   const opsSummary = changes
     .slice(0, BRIEFING_MAX_CHANGES)
     .map((entry) => briefingChangesEntry(entry, titleById));
@@ -465,11 +472,24 @@ function briefingChangesSince(
   }
   const notes = inRange
     ? entries
-        .filter((entry) => entry.kind === 'note' && (cutoffTs === '' || entry.ts > cutoffTs))
+        .filter((entry) => entry.kind === 'note' && (lowerBound === '' || entry.ts > lowerBound))
         .slice(0, BRIEFING_MAX_NOTES)
         .map(briefingNoteEntry)
     : [];
-  return { since_rev: sinceRev, current_rev: currentRev, ops_summary: opsSummary, node_ids: nodeIds, notes };
+  return {
+    since_rev: sinceRev,
+    current_rev: currentRev,
+    ...(truncated
+      ? {
+          truncated: true,
+          window: entries.length,
+          hint: `活动窗口已截断（仅保留最近 ${entries.length} 条变更/批注）：窗口内找不到 rev ≤ ${sinceRev} 的锚点，ops_summary 只覆盖窗口内变更，批注仅保留窗口最早变更之后的条目；需要完整历史请读取不带 since_rev 的 briefing。`,
+        }
+      : {}),
+    ops_summary: opsSummary,
+    node_ids: nodeIds,
+    notes,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -1210,7 +1230,7 @@ const READ_PARAMS = {
       type: 'integer',
       minimum: 0,
       description:
-        '仅 briefing：返回自该 rev 以来的变更（changes_since_rev：ops_summary 最近 50 条、涉及 node_ids、新批注最多 20 条）；配合上次读到的 rev 使用，其它视图忽略；超出当前 rev 时返回空结构',
+        '仅 briefing：返回自该 rev 以来的变更（changes_since_rev：ops_summary 最近 50 条、涉及 node_ids、新批注最多 20 条；活动窗口（最近 200 条）已滚过锚点时返回 truncated=true 与 hint，此时以完整 briefing 为准）；配合上次读到的 rev 使用，其它视图忽略；超出当前 rev 时返回空结构',
     },
   },
   required: ['view'],
@@ -1338,7 +1358,7 @@ export function registerAgentTools(deps: {
       name: 'canvas_read',
       definition: makeTool(
         'canvas_read',
-        '分层读取协作画布（避免上下文爆炸）；先用 canvas_list_boards 确认画板，读取后按需用 canvas_patch / canvas_note_append / canvas_propose：view=briefing 返回行动导向态势简报（进度、groups 阶段进度摘要 id/label/done/total（与 BRIEFING.md 一致）、ready 可执行节点含 owner_session、running 进行中节点含 owner_session/summary/next_action、阻塞/失败原因与交接字段 blocker_reason/next_action、waiting_review 待审批门、待审提议/预览数、最近 10 条 ops.jsonl 变更摘要与最近 5 条人类批注/评审 recent_notes；可传 since_rev 只取 changes_since_rev 增量（自该 rev 以来的变更 ops_summary、涉及 node_ids 与新批注，最多 50/20 条）；blocker_reason/next_action 可通过 canvas_patch 的 add_node/update_node 写入）；view=summary 返回紧凑拓扑、分组进度（id/label/collapsed/frozen/member_count/done_count）与便签（id/text），不含坐标与正文；subgraph 节点邻域；node_detail 读取节点正文/front matter/批注/指令/产出（修改前先读它），默认附带直接上下游上下文 upstream/downstream（include_neighbors=false 可精简）；layout 返回坐标/分组；proposals 返回待审提议与预览。先 briefing/summary 定位，再按需 node_detail。',
+        '分层读取协作画布（避免上下文爆炸）；先用 canvas_list_boards 确认画板，读取后按需用 canvas_patch / canvas_note_append / canvas_propose：view=briefing 返回行动导向态势简报（进度、groups 阶段进度摘要 id/label/done/total（与 BRIEFING.md 一致）、ready 可执行节点含 owner_session、running 进行中节点含 owner_session/summary/next_action、阻塞/失败原因与交接字段 blocker_reason/next_action、waiting_review 待审批门、待审提议/预览数、最近 10 条 ops.jsonl 变更摘要与最近 5 条人类批注/评审 recent_notes；可传 since_rev 只取 changes_since_rev 增量（自该 rev 以来的变更 ops_summary、涉及 node_ids 与新批注，最多 50/20 条；窗口滚过锚点时带 truncated=true 与 hint，此时改用完整 briefing）；blocker_reason/next_action 可通过 canvas_patch 的 add_node/update_node 写入）；view=summary 返回紧凑拓扑、分组进度（id/label/collapsed/frozen/member_count/done_count）与便签（id/text），不含坐标与正文；subgraph 节点邻域；node_detail 读取节点正文/front matter/批注/指令/产出（修改前先读它），默认附带直接上下游上下文 upstream/downstream（include_neighbors=false 可精简）；layout 返回坐标/分组；proposals 返回待审提议与预览。先 briefing/summary 定位，再按需 node_detail。',
         READ_PARAMS,
         (args, exec) => readTool(registry, args, exec),
       ),

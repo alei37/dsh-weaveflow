@@ -297,6 +297,164 @@ describe('Stage 5: gate_decision reject → loop_back reopening', () => {
     expect(notifications).toHaveLength(0);
   });
 
+  it('closes the rejection loop: gate returns to waiting_review once its loop_back target is done again', async () => {
+    const id = await makeLoopBoard('roundtrip');
+    // Let a pipeline controller hear about the re-submission.
+    const acl = await store.setAcl(
+      id,
+      { schema_version: 1, mode: 'role_based', sessions: { sess_ctrl: { roles: ['pipeline_controller'] } }, auto_grants: [] },
+      HUMAN,
+    );
+    expect(acl.ok, acl.error?.message).toBe(true);
+    const unpaused = await store.patch(id, [{ op: 'set_paused', paused: false }], { actor: HUMAN });
+    expect(unpaused.ok, unpaused.error?.message).toBe(true);
+
+    const reject = await store.patch(
+      id,
+      [{ op: 'gate_decision', node_id: 'accept', decision: 'reject', comment: '缺少回归测试' }],
+      { actor: HUMAN },
+    );
+    expect(reject.ok, reject.error?.message).toBe(true);
+    expect(reject.effects?.reopened_loop_back).toEqual(['impl']);
+    let snap = await store.getSnapshot(id, HUMAN);
+    expect(snap.nodes.find((node) => node.id === 'accept')!.status).toBe('blocked');
+    expect(snap.nodes.find((node) => node.id === 'accept')!.blocker_reason).toBe('缺少回归测试');
+    expect(snap.nodes.find((node) => node.id === 'impl')!.status).toBe('ready');
+
+    notifications.length = 0;
+    // Rework in progress: the gate must stay blocked (no premature bounce).
+    const running = await store.patch(
+      id,
+      [{ op: 'update_node', node_id: 'impl', patch: { status: 'running' } }],
+      { actor: HUMAN },
+    );
+    expect(running.ok, running.error?.message).toBe(true);
+    snap = await store.getSnapshot(id, HUMAN);
+    expect(snap.nodes.find((node) => node.id === 'accept')!.status).toBe('blocked');
+
+    // Rework finished → automation puts the gate back into review by itself.
+    const done = await store.patch(id, [{ op: 'update_node', node_id: 'impl', patch: { status: 'done' } }], {
+      actor: HUMAN,
+    });
+    expect(done.ok, done.error?.message).toBe(true);
+    const gate = await nodeOf(id, 'accept');
+    expect(gate.status).toBe('waiting_review');
+    expect(gate.blocker_reason).toBeNull();
+    expect(notifications.some((item) => item.sessionId === 'sess_ctrl' && item.text.includes('等待审批'))).toBe(true);
+
+    // The human can approve the re-submitted gate.
+    const approve = await store.patch(
+      id,
+      [{ op: 'gate_decision', node_id: 'accept', decision: 'approve', comment: '验收通过' }],
+      { actor: HUMAN },
+    );
+    expect(approve.ok, approve.error?.message).toBe(true);
+    expect((await nodeOf(id, 'accept')).status).toBe('done');
+  });
+
+  it('never bounces a blocked gate without loop_back edges or with unsatisfied incoming edges', async () => {
+    const created = await store.createBoard({ title: '无回流', id: 'no-loop' }, HUMAN);
+    expect(created.ok, created.error?.message).toBe(true);
+    const setup = await store.patch(
+      'no-loop',
+      [
+        { op: 'add_node', node: { id: 'impl1', title: '已完成上游', kind: 'step', status: 'done' } },
+        { op: 'add_node', node: { id: 'impl2', title: '返工目标', kind: 'step', status: 'done' } },
+        // No loop_back edge: a hand-blocked gate must stay blocked.
+        { op: 'add_node', node: { id: 'gate1', title: '手停机审', kind: 'gate', status: 'blocked', blocker_reason: '人工暂停' } },
+        { op: 'add_edge', edge: { id: 'e1', from: 'impl1', to: 'gate1', edge_type: 'normal' } },
+        // loop_back target done, but the normal upstream is not done yet.
+        { op: 'add_node', node: { id: 'impl3', title: '未完成上游', kind: 'step', status: 'ready' } },
+        { op: 'add_node', node: { id: 'gate2', title: '等待上游', kind: 'gate', status: 'blocked', blocker_reason: '等待上游' } },
+        { op: 'add_edge', edge: { id: 'e2', from: 'impl3', to: 'gate2', edge_type: 'normal' } },
+        { op: 'add_edge', edge: { id: 'e3', from: 'gate2', to: 'impl2', edge_type: 'loop_back' } },
+        { op: 'set_paused', paused: false },
+      ],
+      { actor: HUMAN },
+    );
+    expect(setup.ok, setup.error?.message).toBe(true);
+
+    // Any mutation triggers an automation pass; neither gate may move.
+    const poke = await store.patch(
+      'no-loop',
+      [{ op: 'update_node', node_id: 'impl1', patch: { summary: '触发自动化' } }],
+      { actor: HUMAN },
+    );
+    expect(poke.ok, poke.error?.message).toBe(true);
+    const snap = await store.getSnapshot('no-loop', HUMAN);
+    expect(snap.nodes.find((node) => node.id === 'gate1')!.status).toBe('blocked');
+    expect(snap.nodes.find((node) => node.id === 'gate1')!.blocker_reason).toBe('人工暂停');
+    expect(snap.nodes.find((node) => node.id === 'gate2')!.status).toBe('blocked');
+    expect(snap.nodes.find((node) => node.id === 'gate2')!.blocker_reason).toBe('等待上游');
+  });
+
+  it('accumulates every rejection in a batch (two gates, two loop_back targets)', async () => {
+    const created = await store.createBoard({ title: '双门', id: 'two-gates' }, HUMAN);
+    expect(created.ok, created.error?.message).toBe(true);
+    const setup = await store.patch(
+      'two-gates',
+      [
+        { op: 'add_node', node: { id: 'impl1', title: '实现一', kind: 'step', status: 'done', owner_session: 'sess-a' } },
+        { op: 'add_node', node: { id: 'impl2', title: '实现二', kind: 'step', status: 'done', owner_session: 'sess-b' } },
+        { op: 'add_node', node: { id: 'gate1', title: '门一', kind: 'gate', status: 'waiting_review' } },
+        { op: 'add_node', node: { id: 'gate2', title: '门二', kind: 'gate', status: 'waiting_review' } },
+        { op: 'add_edge', edge: { id: 'e1', from: 'gate1', to: 'impl1', edge_type: 'loop_back' } },
+        { op: 'add_edge', edge: { id: 'e2', from: 'gate2', to: 'impl2', edge_type: 'loop_back' } },
+        { op: 'set_paused', paused: true },
+      ],
+      { actor: HUMAN },
+    );
+    expect(setup.ok, setup.error?.message).toBe(true);
+
+    const result = await store.patch(
+      'two-gates',
+      [
+        { op: 'gate_decision', node_id: 'gate1', decision: 'reject', comment: '门一返工' },
+        { op: 'gate_decision', node_id: 'gate2', decision: 'reject', comment: '门二返工' },
+      ],
+      { actor: HUMAN },
+    );
+    expect(result.ok, result.error?.message).toBe(true);
+    expect(result.effects?.reopened_loop_back).toEqual(['impl1', 'impl2']);
+    const snap = await store.getSnapshot('two-gates', HUMAN);
+    expect(snap.nodes.find((node) => node.id === 'impl1')!.status).toBe('ready');
+    expect(snap.nodes.find((node) => node.id === 'impl2')!.status).toBe('ready');
+    expect(snap.nodes.find((node) => node.id === 'gate1')!.status).toBe('blocked');
+    expect(snap.nodes.find((node) => node.id === 'gate2')!.status).toBe('blocked');
+    expect(notifications.map((item) => item.sessionId).sort()).toEqual(['sess-a', 'sess-b']);
+  });
+
+  it('dedupes the reopened list when two gates loop back to the same node', async () => {
+    const created = await store.createBoard({ title: '共享回退', id: 'shared-loop' }, HUMAN);
+    expect(created.ok, created.error?.message).toBe(true);
+    const setup = await store.patch(
+      'shared-loop',
+      [
+        { op: 'add_node', node: { id: 'impl', title: '共享实现', kind: 'step', status: 'done' } },
+        { op: 'add_node', node: { id: 'gate1', title: '门一', kind: 'gate', status: 'waiting_review' } },
+        { op: 'add_node', node: { id: 'gate2', title: '门二', kind: 'gate', status: 'waiting_review' } },
+        { op: 'add_edge', edge: { id: 'e1', from: 'gate1', to: 'impl', edge_type: 'loop_back' } },
+        { op: 'add_edge', edge: { id: 'e2', from: 'gate2', to: 'impl', edge_type: 'loop_back' } },
+        { op: 'set_paused', paused: true },
+      ],
+      { actor: HUMAN },
+    );
+    expect(setup.ok, setup.error?.message).toBe(true);
+    const result = await store.patch(
+      'shared-loop',
+      [
+        { op: 'gate_decision', node_id: 'gate1', decision: 'reject', comment: '一' },
+        { op: 'gate_decision', node_id: 'gate2', decision: 'reject', comment: '二' },
+      ],
+      { actor: HUMAN },
+    );
+    expect(result.ok, result.error?.message).toBe(true);
+    expect(result.effects?.reopened_loop_back).toEqual(['impl']);
+    expect((await store.getSnapshot('shared-loop', HUMAN)).nodes.find((node) => node.id === 'impl')!.next_action).toBe(
+      '二',
+    );
+  });
+
   it('works through a batch containing other ops without dropping the reopen', async () => {
     const id = await makeLoopBoard('batch');
     const res = await store.patch(

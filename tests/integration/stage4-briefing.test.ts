@@ -282,3 +282,54 @@ describe('Stage 4: canvas_read schema', () => {
     ]);
   });
 });
+
+describe('Stage 4: since_rev window truncation', () => {
+  it(
+    'flags truncated (and suppresses stale notes) when the anchor rev left the activity window',
+    async () => {
+      const id = 'truncated';
+      await setupBoard(id);
+      await patchViaHttp(id, [{ op: 'set_paused', paused: true }]);
+      // An early note that must not be replayed as "new" once its anchor has
+      // rolled out of the capped activity window.
+      const early = '早期批注：不要重复喂给我';
+      await postNote(id, 'n1', early);
+      const earlyBriefing = await callTool('canvas_read', { board_id: id, view: 'briefing' });
+      const earlyRev = earlyBriefing.rev as number;
+      expect(earlyRev).toBeGreaterThanOrEqual(1);
+
+      // 210 single-op patches → more activity entries than the 200-entry window.
+      for (let i = 0; i < 210; i += 1) {
+        await patchViaHttp(id, [{ op: 'update_node', node_id: 'n1', patch: { summary: `返工进度 ${i}` } }]);
+      }
+
+      const briefing = await callTool('canvas_read', {
+        board_id: id,
+        view: 'briefing',
+        since_rev: earlyRev,
+      });
+      expect(briefing.rev).toBeGreaterThan(earlyRev + 200);
+      const changes = briefing.changes_since_rev;
+      expect(changes.truncated).toBe(true);
+      expect(changes.window).toBeLessThanOrEqual(200);
+      expect(String(changes.hint)).toContain('活动窗口已截断');
+      expect(changes.ops_summary.length).toBeGreaterThan(0);
+      expect(changes.ops_summary.length).toBeLessThanOrEqual(50);
+      // The out-of-window note is clamped out instead of being replayed.
+      expect(changes.notes.map((note: any) => note.text)).not.toContain(early);
+      expect(briefing.recent_notes.map((note: any) => note.text)).not.toContain(early);
+
+      // A near-head anchor still returns an exact, non-truncated diff.
+      const recent = await callTool('canvas_read', {
+        board_id: id,
+        view: 'briefing',
+        since_rev: briefing.rev - 2,
+      });
+      const recentChanges = recent.changes_since_rev;
+      expect(recentChanges.truncated).toBeUndefined();
+      expect(recentChanges.hint).toBeUndefined();
+      expect(recentChanges.ops_summary.length).toBe(2);
+    },
+    60_000,
+  );
+});

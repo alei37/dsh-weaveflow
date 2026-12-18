@@ -98,6 +98,10 @@ describe('Stage 5 automation: expressions', () => {
     expect(evaluateEdgeCondition("node.b.status == 'running'", 'a', 'b', statusOf as any)).toBe(true);
     expect(evaluateEdgeCondition("node.b.status == 'done'", 'a', 'b', statusOf as any)).toBe(false);
     expect(evaluateEdgeCondition("node.zzz.status == 'done'", 'a', 'b', statusOf as any)).toBe(false);
+    // `to.status` targets the edge destination (previously rejected by the regex).
+    expect(evaluateEdgeCondition("to.status == 'running'", 'a', 'b', statusOf as any)).toBe(true);
+    expect(evaluateEdgeCondition("to.status == 'done'", 'a', 'b', statusOf as any)).toBe(false);
+    expect(evaluateEdgeCondition("to.status != 'done'", 'a', 'b', statusOf as any)).toBe(true);
     expect(evaluateEdgeCondition("from.status == 'done' && node.b.status == 'running'", 'a', 'b', statusOf as any)).toBe(true);
   });
 });
@@ -276,6 +280,128 @@ describe('Stage 5 automation: planner', () => {
     const again = plan({ graph: g, nodes, notified: result.notified });
     expect(again.rules).toEqual([]);
     expect(again.notifiedChanged).toBe(false);
+  });
+
+  it('bounces a rejected gate back to waiting_review once every loop_back target is done', () => {
+    const nodes = new Map([
+      ['a', node('a', { status: 'done' })],
+      [
+        'gate',
+        node('gate', {
+          raw: '---\nid: gate\ntitle: 验收\nstatus: blocked\nblocker_reason: 缺少回归测试\n---\n# 验收\n',
+          parsed: parsed({ title: '验收', status: 'blocked', blocker_reason: '缺少回归测试' }),
+        }),
+      ],
+      ['impl', node('impl', { status: 'done' })],
+    ]);
+    const g = graph({
+      nodes: [
+        { id: 'a', kind: 'step' },
+        { id: 'gate', kind: 'gate', gate_mode: 'human' },
+        { id: 'impl', kind: 'step' },
+      ] as any,
+      edges: [
+        { id: 'e1', from: 'a', to: 'gate', edge_type: 'normal' },
+        { id: 'e2', from: 'gate', to: 'impl', edge_type: 'loop_back' },
+      ] as any,
+    });
+    const acl: AclConfig = {
+      schema_version: 1,
+      mode: 'role_based',
+      sessions: { 's-ctrl': { roles: ['pipeline_controller'] } },
+      auto_grants: [],
+    };
+    const result = plan({ graph: g, nodes, acl });
+    expect(result.advanced).toEqual(['gate']);
+    const raw = result.writes.get('workflows/b/nodes/gate.md')!;
+    expect(raw).toContain('status: waiting_review');
+    // The stale rejection reason is cleared; history stays in directives.
+    expect(raw).toContain('blocker_reason: null');
+    expect(result.notifications.map((item) => item.sessionId)).toEqual(['s-ctrl']);
+    expect(result.notifications[0]!.text).toContain('等待审批');
+  });
+
+  it('keeps a rejected gate blocked while its loop_back target is still reworking', () => {
+    for (const status of ['ready', 'running', 'blocked', 'pending'] as const) {
+      const nodes = new Map([
+        ['a', node('a', { status: 'done' })],
+        ['gate', node('gate', { parsed: parsed({ title: '验收', status: 'blocked' }) })],
+        ['impl', node('impl', { status })],
+      ]);
+      const g = graph({
+        nodes: [
+          { id: 'a', kind: 'step' },
+          { id: 'gate', kind: 'gate' },
+          { id: 'impl', kind: 'step' },
+        ] as any,
+        edges: [
+          { id: 'e1', from: 'a', to: 'gate', edge_type: 'normal' },
+          { id: 'e2', from: 'gate', to: 'impl', edge_type: 'loop_back' },
+        ] as any,
+      });
+      const result = plan({ graph: g, nodes });
+      expect(result.advanced, `status=${status}`).not.toContain('gate');
+      expect(result.writes.has('workflows/b/nodes/gate.md'), `status=${status}`).toBe(false);
+    }
+  });
+
+  it('does not bounce blocked gates without loop_back edges or with unsatisfied incoming edges', () => {
+    // (a) blocked gate, loop_back target done, but upstream `a` is not done.
+    const nodesA = new Map([
+      ['a', node('a', { status: 'running' })],
+      ['gate', node('gate', { parsed: parsed({ title: '门', status: 'blocked' }) })],
+      ['impl', node('impl', { status: 'done' })],
+    ]);
+    const graphA = graph({
+      nodes: [
+        { id: 'a', kind: 'step' },
+        { id: 'gate', kind: 'gate' },
+        { id: 'impl', kind: 'step' },
+      ] as any,
+      edges: [
+        { id: 'e1', from: 'a', to: 'gate', edge_type: 'normal' },
+        { id: 'e2', from: 'gate', to: 'impl', edge_type: 'loop_back' },
+      ] as any,
+    });
+    expect(plan({ graph: graphA, nodes: nodesA }).writes.size).toBe(0);
+
+    // (b) no loop_back edge: a hand-blocked gate never re-opens by itself.
+    const nodesB = new Map([
+      ['a', node('a', { status: 'done' })],
+      ['gate', node('gate', { parsed: parsed({ title: '门', status: 'blocked' }) })],
+      ['impl', node('impl', { status: 'done' })],
+    ]);
+    const graphB = graph({
+      nodes: [
+        { id: 'a', kind: 'step' },
+        { id: 'gate', kind: 'gate' },
+        { id: 'impl', kind: 'step' },
+      ] as any,
+      edges: [
+        { id: 'e1', from: 'a', to: 'gate', edge_type: 'normal' },
+        { id: 'e2', from: 'gate', to: 'impl', edge_type: 'normal' },
+      ] as any,
+    });
+    expect(plan({ graph: graphB, nodes: nodesB }).writes.size).toBe(0);
+
+    // (c) blocked non-gate nodes never bounce either.
+    const nodesC = new Map([
+      ['a', node('a', { status: 'done' })],
+      ['step', node('step', { parsed: parsed({ title: '步骤', status: 'blocked' }) })],
+      ['impl', node('impl', { status: 'done' })],
+    ]);
+    const graphC = graph({
+      nodes: [
+        { id: 'a', kind: 'step' },
+        { id: 'step', kind: 'step' },
+        { id: 'impl', kind: 'step' },
+      ] as any,
+      edges: [
+        { id: 'e1', from: 'a', to: 'step', edge_type: 'normal' },
+        { id: 'e2', from: 'step', to: 'impl', edge_type: 'loop_back' },
+      ] as any,
+    });
+    expect(plan({ graph: graphC, nodes: nodesC }).writes.size).toBe(0);
   });
 
   it('ignores disabled rules and clears stale notified keys', () => {

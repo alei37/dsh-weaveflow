@@ -97,7 +97,7 @@ export function evaluateEdgeCondition(
   const terms = text.split('&&');
   for (const rawTerm of terms) {
     const term = rawTerm.trim();
-    const match = /^(?:(?:from|source)\.status|node\.([A-Za-z0-9_\u4e00-\u9fff.-]+)\.status|status)\s*(==|!=)\s*(['"]?)([A-Za-z_]+)\3$/.exec(
+    const match = /^(?:(?:from|source|to)\.status|node\.([A-Za-z0-9_\u4e00-\u9fff.-]+)\.status|status)\s*(==|!=)\s*(['"]?)([A-Za-z_]+)\3$/.exec(
       term,
     );
     if (!match) return false;
@@ -206,6 +206,36 @@ export function planAutomation(ctx: AutomationPlanContext): AutomationPlan {
     previousKeys.length !== activeKeys.size || previousKeys.some((key) => !activeKeys.has(key));
 
   // ---- readiness ----
+  const loopBackTargetsOf = (nodeId: string): string[] => {
+    const targets: string[] = [];
+    for (const edge of ctx.graph.edges) {
+      if (edge.from !== nodeId || edge.edge_type !== 'loop_back' || edge.to === nodeId) continue;
+      if (!targets.includes(edge.to)) targets.push(edge.to);
+    }
+    return targets;
+  };
+  const incomingSatisfied = (nodeId: string): boolean =>
+    ctx.graph.edges
+      .filter((edge) => edge.to === nodeId && edge.edge_type !== 'loop_back')
+      .every((edge) => {
+        if (statusOf(edge.from) !== 'done') return false;
+        if (edge.edge_type === 'conditional' || edge.condition) {
+          return evaluateEdgeCondition(edge.condition ?? '', edge.from, nodeId, statusOf);
+        }
+        return true;
+      });
+  const notifyGateWaiting = (graphNode: GraphNode, title: string): void => {
+    for (const sessionId of resolveGateNotifyTargets({
+      graphNode,
+      ownerSession: ctx.nodes.get(graphNode.id)?.parsed?.owner_session ?? null,
+      acl: ctx.acl,
+    })) {
+      notifications.push({
+        sessionId,
+        text: `[协作画布] 画板「${ctx.boardTitle}」审批门「${title}」（${graphNode.id}）等待审批。`,
+      });
+    }
+  };
   if (autoMode) {
     for (const graphNode of ctx.graph.nodes) {
       const node = ctx.nodes.get(graphNode.id);
@@ -215,22 +245,29 @@ export function planAutomation(ctx: AutomationPlanContext): AutomationPlan {
       // Never rewrite a file whose front matter failed to parse: the human must
       // fix it first (it would mask the error and destroy raw text).
       if (node.parsed.degraded) continue;
-      if (node.parsed.status !== 'pending') continue;
-      if (ctx.isFrozen(graphNode.id)) continue;
-      const incoming = ctx.graph.edges.filter((edge) => edge.to === graphNode.id && edge.edge_type !== 'loop_back');
-      const satisfied = incoming.every((edge) => {
-        if (statusOf(edge.from) !== 'done') return false;
-        if (edge.edge_type === 'conditional' || edge.condition) {
-          return evaluateEdgeCondition(edge.condition ?? '', edge.from, graphNode.id, statusOf);
-        }
-        return true;
-      });
-      if (!satisfied) continue;
+      const status = node.parsed.status;
       const kind = graphNode.kind ?? 'step';
+      // A rejected gate sits in `blocked` while its `loop_back` targets are
+      // reworked. Once every target is `done` again (and the normal incoming
+      // edges are still satisfied) the gate returns to `waiting_review` on its
+      // own, so the rejection loop closes without a manual status poke.
+      const loopBacks = status === 'blocked' && kind === 'gate' ? loopBackTargetsOf(graphNode.id) : [];
+      const rejectedGateReady =
+        loopBacks.length > 0 &&
+        incomingSatisfied(graphNode.id) &&
+        loopBacks.every((targetId) => statusOf(targetId) === 'done');
+      if (status !== 'pending' && !rejectedGateReady) continue;
+      if (ctx.isFrozen(graphNode.id)) continue;
+      if (status === 'pending' && !incomingSatisfied(graphNode.id)) continue;
       const targetStatus: NodeStatus = kind === 'gate' ? 'waiting_review' : 'ready';
       let nextRaw: string;
       try {
-        nextRaw = patchFrontMatter(node.raw, { status: targetStatus });
+        nextRaw =
+          status === 'pending'
+            ? patchFrontMatter(node.raw, { status: targetStatus })
+            : // Re-opening a rejected gate also clears the stale rejection reason;
+              // the append-only directive block keeps the review history.
+              patchFrontMatter(node.raw, { status: targetStatus, blocker_reason: null });
       } catch {
         continue;
       }
@@ -246,16 +283,7 @@ export function planAutomation(ctx: AutomationPlanContext): AutomationPlan {
           });
         }
       } else {
-        for (const sessionId of resolveGateNotifyTargets({
-          graphNode,
-          ownerSession: node.parsed.owner_session,
-          acl: ctx.acl,
-        })) {
-          notifications.push({
-            sessionId,
-            text: `[协作画布] 画板「${ctx.boardTitle}」审批门「${title}」（${graphNode.id}）等待审批。`,
-          });
-        }
+        notifyGateWaiting(graphNode, title);
       }
     }
   }

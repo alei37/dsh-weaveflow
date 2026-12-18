@@ -38,9 +38,12 @@ Semantics (unchanged from the in-store implementation): paused boards and broken
 `BOARD.md` graph blocks produce an empty plan; rules are deduped by
 `on|nodeId|status`; `pending` nodes with all non-`loop_back` incoming edges
 `done` (and conditional conditions satisfied) advance to `ready`, or to
-`waiting_review` for gates; frozen / degraded / externally linked nodes are never
-rewritten; notifications are returned (not sent) so the store commits writes
-first and then notifies. `evaluateStatusExpr` supports only `&&`-joined
+`waiting_review` for gates; a `blocked` gate that has at least one `loop_back`
+out-edge returns to `waiting_review` (with `blocker_reason: null`) once all of
+its `loop_back` targets are `done` and its non-`loop_back` incoming edges are
+satisfied — the return leg of the reject → rework → review loop; frozen /
+degraded / externally linked nodes are never rewritten; notifications are
+returned (not sent) so the store commits writes first and then notifies. `evaluateStatusExpr` supports only `&&`-joined
 `status ==/!= 'x'` terms — `||` is inert.
 
 ### `layout.ts`
@@ -475,7 +478,10 @@ Session resolution: client sends `sessionId`; host resolves `cwd` via
   for briefing) and returns `recent_notes` (≤5 newest: `ts, node_id, node_ids,
   author {kind, session_id?, name?}, note_kind, verdict?, text≈300`); optional
   `since_rev` returns `changes_since_rev {since_rev, current_rev, ops_summary
-  (≤50 newest-first), node_ids, notes (≤20)}`; `recent_activity` keeps its six
+  (≤50 newest-first), node_ids, notes (≤20)}`; when the 200-entry activity
+  window no longer contains a `rev <= since_rev` anchor the payload carries
+  `truncated: true` + `window` + `hint` and notes are clamped to the oldest
+  visible change ts (never replayed from beyond the window); `recent_activity` keeps its six
   fields and now also includes human notes.
   Client: `collab.ts` adds `StatusFilter 'frontier'` (`FRONTIER_STATUSES`,
   `isFrontierNode`, `frontierFocusTarget`, `nodeNextAction`); `topbar-model.ts`
