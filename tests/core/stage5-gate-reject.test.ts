@@ -85,8 +85,8 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  store.dispose();
-  await fsp.rm(root, { recursive: true, force: true });
+  await store.close();
+  await fsp.rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 25 });
 });
 
 describe('Stage 5: gate_decision reject → loop_back reopening', () => {

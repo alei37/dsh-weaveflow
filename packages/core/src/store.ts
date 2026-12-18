@@ -625,6 +625,31 @@ export class WorkspaceStore {
     this.echo.clear();
   }
 
+  /**
+   * Graceful teardown for tests and host unload: stop scheduling new briefing
+   * refreshes, then await the one that may already be running before the caller
+   * removes the workspace directory. Without this a debounced
+   * `.dsh-canvas/BRIEFING.md` write could race `rm -rf` (ENOTEMPTY/ENOENT).
+   */
+  async close(): Promise<void> {
+    this.disposed = true;
+    this.briefingDirty = false;
+    if (this.briefingTimer) {
+      clearTimeout(this.briefingTimer);
+      this.briefingTimer = null;
+    }
+    if (this.briefingTask) {
+      try {
+        await this.briefingTask;
+      } catch {
+        // best effort: refresh failures are already logged
+      }
+    }
+    this.briefingTask = null;
+    this.boards.clear();
+    this.echo.clear();
+  }
+
   // -------------------------------------------------------------------------
   // Workspace briefing (.dsh-canvas/BRIEFING.md)
   // -------------------------------------------------------------------------

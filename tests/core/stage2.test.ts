@@ -47,8 +47,8 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await store.flushWorkspaceBriefing();
-  store.dispose();
-  await fsp.rm(root, { recursive: true, force: true });
+  await store.close();
+  await fsp.rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 25 });
 });
 
 describe('Stage 2 handoff fields: codec', () => {

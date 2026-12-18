@@ -39,8 +39,8 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  store.dispose();
-  await fsp.rm(root, { recursive: true, force: true });
+  await store.close();
+  await fsp.rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 25 });
 });
 
 describe('WorkspaceStore boards', () => {
@@ -374,7 +374,7 @@ describe('WorkspaceStore patch semantics', () => {
 
   it('emits change events and supports external edits', async () => {
     const events: string[] = [];
-    store.dispose();
+    await store.close();
     store = await makeStore({ onChange: (event) => events.push(`${event.reason}:${event.board_id ?? ''}`) });
     const id = await createBoard('流程');
     await store.patch(id, [{ op: 'add_node', node: { id: 'a', title: 'A' } }], { actor: HUMAN });
@@ -929,7 +929,7 @@ describe('WorkspaceStore permissions and tickets', () => {
 
     // Simulate a process restart: dispose the store and construct a fresh one
     // against the same workspace root.
-    store.dispose();
+    await store.close();
     store = await makeStore();
     const boards = await store.listBoards();
     expect(boards.boards.map((board) => board.id)).toContain(id);

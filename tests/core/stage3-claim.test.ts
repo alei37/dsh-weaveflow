@@ -222,8 +222,8 @@ describe('Stage 3 claim: store integration', () => {
   });
 
   afterEach(async () => {
-    store.dispose();
-    await fsp.rm(root, { recursive: true, force: true });
+    await store.close();
+    await fsp.rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 25 });
   });
 
   it('allows a session to claim an unassigned ready node in default role_based, then use owner:self grants', async () => {

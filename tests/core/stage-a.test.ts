@@ -17,8 +17,8 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  store.dispose();
-  await fsp.rm(root, { recursive: true, force: true });
+  await store.close();
+  await fsp.rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 25 });
 });
 
 async function read(rel: string): Promise<string> {

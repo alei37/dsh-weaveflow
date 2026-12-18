@@ -20,8 +20,8 @@ describe('Stage 3 proposals: ProposalSummary.ops', () => {
   });
 
   afterEach(async () => {
-    store.dispose();
-    await fsp.rm(root, { recursive: true, force: true });
+    await store.close();
+    await fsp.rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 25 });
   });
 
   it('exposes cloned structured ops alongside summary and op_count', async () => {

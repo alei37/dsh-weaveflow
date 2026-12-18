@@ -517,8 +517,8 @@ describe('preset expressions fire through WorkspaceStore automation', () => {
   })
 
   afterEach(async () => {
-    store.dispose()
-    await fsp.rm(root, { recursive: true, force: true })
+    await store.close()
+    await fsp.rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 25 })
   })
 
   async function createBoard(title: string): Promise<string> {
