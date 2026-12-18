@@ -979,3 +979,29 @@ export function listViewSections(
   }
   return sections
 }
+
+/* ------------------------------------------------------------------ */
+/* 10. Transient 「只看 AI 运行中」 filter (Stage 3)                    */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Transient 「只看 AI 运行中」 dim target: a node stays highlighted while it is
+ * `running` or owned by a session that is running right now, and an edge stays
+ * visible only when both endpoints run. Same `FilterMatch` shape as
+ * `recentFocusMatch` so the canvas keeps one dimming code path; `active` is
+ * false when nothing runs, letting callers fall back to the status filter.
+ */
+export function runningNodesMatch(
+  snapshot: BoardSnapshot | null | undefined,
+  runningSessionIds?: ReadonlySet<string> | null,
+): FilterMatch {
+  const nodeIds = new Set<string>()
+  for (const node of snapshot?.nodes ?? []) {
+    if (node && isNodeActiveRunning(node, runningSessionIds)) nodeIds.add(node.id)
+  }
+  const edgeIds = new Set<string>()
+  for (const edge of snapshot?.edges ?? []) {
+    if (edge && nodeIds.has(edge.from) && nodeIds.has(edge.to)) edgeIds.add(edge.id)
+  }
+  return { filter: 'active', active: nodeIds.size > 0, nodeIds, edgeIds }
+}

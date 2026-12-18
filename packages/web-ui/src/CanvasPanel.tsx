@@ -17,6 +17,10 @@ import {
 } from '@dsh-weaveflow/core/protocol'
 import { NodeDrawer } from './NodeDrawer'
 import { CanvasListView } from './CanvasListView'
+import { CatchUpBar } from './CatchUpBar'
+import { CommandPalette } from './CommandPalette'
+import { buildCatchUp, buildCatchUpGateOp, type CatchUpItem } from './catchup'
+import { paletteShortcutAction, type PaletteCommand } from './command-palette'
 import { GateRejectModal } from './GateRejectModal'
 import { buildNewNodeOp } from './list-actions'
 import { CanvasTopbar } from './CanvasTopbar'
@@ -65,6 +69,7 @@ import {
   changedNodeIds,
   filterCounts,
   formatActivityTime,
+  runningNodesMatch,
   searchBoard,
   statusFilterMatch,
   type FilterMatch,
@@ -193,6 +198,12 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
   const [searchQuery, setSearchQuery] = useState('')
   const [searchIndex, setSearchIndex] = useState(0)
   const searchInputRef = useRef<HTMLInputElement | null>(null)
+  /** Stage 3.2 command palette (⌘K), separate from the `/` quick locate. */
+  const [commandOpen, setCommandOpen] = useState(false)
+  /** Transient 「只看 AI 运行中」 filter (command palette). */
+  const [runningFocused, setRunningFocused] = useState(false)
+  /** Highlighted catch-up row (Stage 3.1); falls back to the first item. */
+  const [catchUpCurrentId, setCatchUpCurrentId] = useState<string | null>(null)
   const [activityOpen, setActivityOpen] = useState(false)
   const [activityEntries, setActivityEntries] = useState<ActivityEntry[]>([])
   const [activityLoading, setActivityLoading] = useState(false)
@@ -217,6 +228,18 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
     () => (activeBoardKey ? unreadNodeIds(recentChanges, activeBoardKey) : []),
     [recentChanges, activeBoardKey],
   )
+  /** Sessions running right now — drives the 「只看 AI 运行中」 filter. */
+  const runningSessionIds = useMemo(() => {
+    const ids = new Set<string>()
+    for (const session of state.sessions) {
+      if (session?.running && session.sessionId) ids.add(session.sessionId)
+    }
+    return ids
+  }, [state.sessions])
+  const runningFilterMatch = useMemo(
+    () => runningNodesMatch(snap, runningSessionIds),
+    [snap, runningSessionIds],
+  )
   const filterMatch = useMemo<FilterMatch>(() => {
     if (recentFocused && snap) {
       const focus = recentFocusMatch(snap, unreadIds)
@@ -224,8 +247,9 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
       // status filter instead of dimming the whole board.
       if (focus.active) return { filter: 'all', active: true, nodeIds: focus.nodeIds, edgeIds: focus.edgeIds }
     }
+    if (runningFocused && runningFilterMatch.active) return runningFilterMatch
     return statusFilterMatch(snap, statusFilter)
-  }, [snap, statusFilter, recentFocused, unreadIds])
+  }, [snap, statusFilter, recentFocused, unreadIds, runningFocused, runningFilterMatch])
   const filterCountMap = useMemo(() => filterCounts(snap), [snap])
   const unreadIdSet = useMemo(() => new Set(unreadIds), [unreadIds])
   const unreadLabels = useMemo(() => {
@@ -238,6 +262,23 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
     }
     return labels
   }, [recentChanges, activeBoardKey, unreadIds])
+  /** Stage 3.1 — ordered catch-up list (unread → proposals → gates → issues). */
+  const catchUpItems = useMemo<CatchUpItem[]>(() => {
+    if (!snap) return []
+    return buildCatchUp(snap, {
+      unreadNodeIds: unreadIds,
+      labels: unreadLabels,
+      recentChanges,
+      boardId: activeBoardKey,
+      now: Date.now(),
+    })
+  }, [snap, unreadIds, unreadLabels, recentChanges, activeBoardKey])
+  /** Keep the highlight valid while items disappear (e.g. after 全部已读). */
+  const catchUpActiveId = useMemo(() => {
+    if (catchUpItems.length === 0) return null
+    if (catchUpCurrentId && catchUpItems.some((item) => item.id === catchUpCurrentId)) return catchUpCurrentId
+    return catchUpItems[0]?.id ?? null
+  }, [catchUpItems, catchUpCurrentId])
   const searchHits = useMemo(
     () => (searchOpen ? searchBoard(snap, searchQuery, { limit: 12 }) : []),
     [searchOpen, snap, searchQuery],
@@ -257,12 +298,15 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
     setSearchOpen(false)
     setSearchQuery('')
     setSearchIndex(0)
+    setCommandOpen(false)
     setActivityOpen(false)
     setActivityEntries([])
     setActivityError(null)
     setActivityLoading(false)
     setStatusFilter('all')
     setRecentFocused(false)
+    setRunningFocused(false)
+    setCatchUpCurrentId(null)
   }, [state.activeBoardId])
 
   useEffect(() => {
@@ -357,6 +401,11 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
   useEffect(() => {
     if (recentFocused && unreadIds.length === 0) setRecentFocused(false)
   }, [recentFocused, unreadIds.length])
+
+  // Same guard for 「只看 AI 运行中」 once every session finished.
+  useEffect(() => {
+    if (runningFocused && !runningFilterMatch.active) setRunningFocused(false)
+  }, [runningFocused, runningFilterMatch.active])
 
   /* ---------------------------- panel API ------------------------------ */
 
@@ -593,8 +642,17 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
   const openSearch = useCallback(() => {
     if (!snapRef.current) return
     setActivityOpen(false)
+    setCommandOpen(false)
     setSearchOpen(true)
     setSearchIndex(0)
+  }, [])
+
+  /** ⌘K opens the command palette; `/` keeps the lightweight quick locate. */
+  const openCommandPalette = useCallback(() => {
+    if (!snapRef.current) return
+    setSearchOpen(false)
+    setActivityOpen(false)
+    setCommandOpen(true)
   }, [])
 
   const toggleActivity = useCallback(() => {
@@ -611,6 +669,7 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
       return
     }
     if (unreadIds.length === 0) return
+    setRunningFocused(false)
     setStatusFilter('all')
     setRecentFocused(true)
   }, [recentFocused, unreadIds.length])
@@ -626,8 +685,20 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
   /** Status filters replace the transient recent focus instead of stacking. */
   const applyStatusFilter = useCallback((next: StatusFilter) => {
     setRecentFocused(false)
+    setRunningFocused(false)
     setStatusFilter(next)
   }, [])
+
+  /** Transient 「只看 AI 运行中」: dim everything whose session is not running. */
+  const focusRunningNodes = useCallback(() => {
+    if (!runningFilterMatch.active) {
+      pushToast('当前没有运行中的节点', 'info')
+      return
+    }
+    setRecentFocused(false)
+    setStatusFilter('all')
+    setRunningFocused(true)
+  }, [runningFilterMatch.active])
 
   /** Download the board as JSON Canvas 1.0 (⋯ menu row). */
   const runExportBoard = useCallback(async () => {
@@ -693,6 +764,152 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
       focusNodeRef.current?.({ kind: 'node', id: nodeId })
     },
     [viewMode],
+  )
+
+  /* ------------------------ catch-up bar (Stage 3.1) ------------------- */
+
+  /** `‹ 上一处 / 下一处 ›`: only moves the highlight + locates, never marks read. */
+  const navigateCatchUp = useCallback(
+    (item: CatchUpItem) => {
+      setCatchUpCurrentId(item.id)
+      if (item.nodeId) locateNodeFromTopbar(item.nodeId)
+    },
+    [locateNodeFromTopbar],
+  )
+
+  /**
+   * Row activation: unread jumps and clears that node's marker, proposals open
+   * the proposals sheet, gates/issues jump. No board data is changed except by
+   * the existing store APIs.
+   */
+  const selectCatchUpItem = useCallback(
+    (item: CatchUpItem) => {
+      setCatchUpCurrentId(item.id)
+      if (item.kind === 'proposal') {
+        // The sheet is the destination; don't yank the canvas/list view behind it.
+        setProposalsOpen({ tab: 'proposals' })
+        return
+      }
+      if (item.nodeId) {
+        // Unread / gate / issue: open the drawer in list view, focus the card
+        // on the canvas otherwise.
+        if (viewMode === 'list') setDrawerNodeId(item.nodeId)
+        else focusNodeRef.current?.({ kind: 'node', id: item.nodeId })
+      }
+      if (item.kind === 'unread' && item.nodeId && activeBoardKey) {
+        setRecentChanges((current) => markNodesRead(current, activeBoardKey, [item.nodeId as string]))
+      }
+    },
+    [activeBoardKey, viewMode],
+  )
+
+  /** Inline 通过: the same `gate_decision` payload the drawer sends. */
+  const approveCatchUpGate = useCallback(
+    (nodeId: string) => {
+      const node = snapRef.current?.nodes.find((item) => item.id === nodeId)
+      if (!node || node.frozen) return
+      void store.patch([buildCatchUpGateOp(nodeId, 'approve')], { successToast: '审批门已通过' })
+    },
+    [store],
+  )
+
+  /** Inline 驳回 always collects its reason through the existing modal. */
+  const openGateReject = useCallback((nodeId: string) => setGateRejectNodeId(nodeId), [])
+
+  /* --------------------- command palette (Stage 3.2) ------------------- */
+
+  /** 新建步骤节点: next to the current content box (the palette has no viewport). */
+  const createNodeFromPalette = useCallback(() => {
+    const snapshot = snapRef.current
+    if (!snapshot) return
+    const rects = (snapshot.nodes ?? []).map((node) => {
+      const layout = snapshot.layout?.nodes?.[node.id]
+      return {
+        x: layout?.x ?? 0,
+        y: layout?.y ?? 0,
+        width: layout?.width ?? CARD_DEFAULT_WIDTH,
+        height: layout?.height ?? CARD_DEFAULT_HEIGHT,
+      }
+    })
+    const box = boundingBox(rects)
+    const position = box ? { x: Math.round(box.x + box.width + 40), y: Math.round(box.y) } : { x: 0, y: 0 }
+    panelApi.createStepAt(position, 'step')
+  }, [panelApi])
+
+  /** 自动整理: reuse the panel's ELK arrange path over every node. */
+  const arrangeAllFromPalette = useCallback(() => {
+    const snapshot = snapRef.current
+    if (!snapshot) return
+    void runArrange(snapshot.nodes.map((node) => node.id), 'RIGHT')
+  }, [runArrange])
+
+  const runPaletteCommand = useCallback(
+    (command: PaletteCommand) => {
+      setCommandOpen(false)
+      const action = command.action
+      switch (action.type) {
+        case 'focus': {
+          if (viewMode === 'list' && action.kind === 'node') {
+            setDrawerNodeId(action.id)
+            return
+          }
+          if (viewMode === 'list') {
+            setViewMode('canvas')
+            window.setTimeout(() => focusNodeRef.current?.({ kind: action.kind, id: action.id }), 90)
+            return
+          }
+          focusNodeRef.current?.({ kind: action.kind, id: action.id })
+          return
+        }
+        case 'switch-board': {
+          // Choosing the current board is a no-op instead of a reload.
+          const currentBoardId = activeBoardId ?? snapRef.current?.board.id ?? null
+          if (action.boardId !== currentBoardId) panelApi.switchBoard(action.boardId)
+          return
+        }
+        case 'status-filter':
+          applyStatusFilter(action.filter)
+          return
+        case 'focus-recent':
+          if (unreadIds.length === 0) {
+            pushToast('暂无未读变更', 'info')
+            return
+          }
+          setRunningFocused(false)
+          setStatusFilter('all')
+          setRecentFocused(true)
+          return
+        case 'running-filter':
+          focusRunningNodes()
+          return
+        case 'view':
+          switchView(action.mode)
+          return
+        case 'create-node':
+          createNodeFromPalette()
+          return
+        case 'arrange':
+          arrangeAllFromPalette()
+          return
+        case 'export':
+          void runExportBoard()
+          return
+        default:
+          return
+      }
+    },
+    [
+      activeBoardId,
+      applyStatusFilter,
+      arrangeAllFromPalette,
+      createNodeFromPalette,
+      focusRunningNodes,
+      panelApi,
+      runExportBoard,
+      switchView,
+      unreadIds.length,
+      viewMode,
+    ],
   )
 
   const gateDecisionFromList = useCallback(
@@ -832,6 +1049,10 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
+        if (commandOpen) {
+          setCommandOpen(false)
+          return
+        }
         if (searchOpen) {
           setSearchOpen(false)
           return
@@ -852,8 +1073,16 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
       const key = event.key.toLowerCase()
       if (mod && key === 'k') {
         if (hasOpenModal()) return
+        const outcome = paletteShortcutAction({
+          key: event.key,
+          metaKey: event.metaKey,
+          ctrlKey: event.ctrlKey,
+          open: commandOpen,
+        })
+        if (outcome === 'ignore') return
         event.preventDefault()
-        openSearch()
+        if (outcome === 'open') openCommandPalette()
+        else setCommandOpen(false)
         return
       }
       if (isEditableTarget(event.target)) return
@@ -876,7 +1105,7 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [store, drawerNodeId, searchOpen, activityOpen, openSearch])
+  }, [store, drawerNodeId, searchOpen, activityOpen, commandOpen, openSearch, openCommandPalette])
 
   /* ------------------------ board menu click-away ----------------------- */
 
@@ -1169,6 +1398,7 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
         onUndo={() => void store.undoRedo('undo')}
         onRedo={() => void store.undoRedo('redo')}
         onOpenSearch={openSearch}
+        onOpenCommand={openCommandPalette}
         onToggleActivity={toggleActivity}
         onSetStatusFilter={applyStatusFilter}
         onFocusPhase={(groupId) => phaseFocusRef.current?.(groupId)}
@@ -1319,6 +1549,21 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
 
       {snap ? (
         <div className="cc-canvas-area">
+          {/* Stage 3.1 — 协同待办条: floats over the canvas, hidden while a
+              drawer / sheet / command palette would collide with it. */}
+          {catchUpItems.length > 0 && !drawerNodeId && !proposalsOpen && !previewSheet && !commandOpen ? (
+            <CatchUpBar
+              boardId={activeBoardKey ?? snap.board.id}
+              items={catchUpItems}
+              currentId={catchUpActiveId}
+              onSelect={selectCatchUpItem}
+              onNavigate={navigateCatchUp}
+              onApprove={approveCatchUpGate}
+              onReject={openGateReject}
+              onMarkAllRead={markRecentRead}
+            />
+          ) : null}
+
           <ErrorBoundary title={viewMode === 'list' ? '清单视图渲染出错' : '画布渲染出错'}>
             {viewMode === 'list' ? (
               <CanvasListView
@@ -1354,7 +1599,7 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
                   panel={panelApi}
                   ghostPreview={ghostPreview}
                   proposalPreview={proposalPreview}
-                  overlayOpen={Boolean(drawerNodeId || proposalsOpen || previewSheet)}
+                  overlayOpen={Boolean(drawerNodeId || proposalsOpen || previewSheet || commandOpen)}
                   phaseFocusRef={phaseFocusRef}
                   focusNodeRef={focusNodeRef}
                   filterMatch={filterMatch}
@@ -1364,6 +1609,20 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
               </React.Suspense>
             )}
           </ErrorBoundary>
+
+          {commandOpen ? (
+            <CommandPalette
+              open
+              snapshot={snap}
+              boards={state.boards}
+              activeBoardId={activeBoardId}
+              viewMode={viewMode}
+              unreadCount={unreadIds.length}
+              runningCount={runningFilterMatch.nodeIds.size}
+              onClose={() => setCommandOpen(false)}
+              onRun={runPaletteCommand}
+            />
+          ) : null}
 
           {drawerNodeId ? (
             <ErrorBoundary title="节点详情渲染出错">
@@ -1474,7 +1733,9 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
           node={gateRejectNode}
           snapshot={snap}
           onClose={() => setGateRejectNodeId(null)}
-          onSubmit={(op) => store.patch([op])}
+          // Keep the loop-back re-activation explicit in the board ledger so
+          // BRIEFING.md / canvas_read / session notifications all agree.
+          onSubmit={(op) => store.patch([{ ...op, reopen_loop_back: op.reopen_loop_back ?? true }])}
           onToast={(text, kind) => pushToast(text, kind ?? 'info')}
         />
       ) : null}

@@ -50,6 +50,7 @@ import {
   IconEyeOff,
   IconFilter,
   IconInfo,
+  IconLayers,
   IconList,
   IconMessage,
   IconMore,
@@ -110,6 +111,8 @@ export interface CanvasTopbarProps {
   onUndo: () => void
   onRedo: () => void
   onOpenSearch: () => void
+  /** ⌘K command palette (Stage 3.2); omitted in SSR/snapshot renders. */
+  onOpenCommand?: () => void
   onToggleActivity: () => void
   onSetStatusFilter: (filter: StatusFilter) => void
   onFocusPhase: (groupId: string) => void
@@ -586,7 +589,7 @@ export function CanvasTopbar(props: CanvasTopbarProps) {
                 role="menuitem"
                 className={cn('cc-menu-action cc-menu-action-search', searchOpen && 'cc-menu-action-on')}
                 disabled={!snap}
-                title="快速定位（Ctrl/⌘ K 或 /）"
+                title="快速定位节点 / 便签（/）"
                 onClick={() => {
                   setMoreOpen(false)
                   props.onOpenSearch()
@@ -594,6 +597,21 @@ export function CanvasTopbar(props: CanvasTopbarProps) {
               >
                 <IconSearch size={14} />
                 <span>快速定位</span>
+                <kbd>/</kbd>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className="cc-menu-action cc-menu-action-command"
+                disabled={!snap || !props.onOpenCommand}
+                title="命令面板：节点 / 画板 / 视角 / 操作（Ctrl/⌘ K）"
+                onClick={() => {
+                  setMoreOpen(false)
+                  props.onOpenCommand?.()
+                }}
+              >
+                <IconLayers size={14} />
+                <span>命令面板</span>
                 <kbd>⌘K</kbd>
               </button>
               <button
