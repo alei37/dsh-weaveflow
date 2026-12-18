@@ -274,3 +274,10 @@ node tests/e2e/perf-bench.mjs
 
 - 长驻旧 Host 进程不会卸载旧路由/旧工具 schema，需重启一次 `dsh web` 才能让 Stage 2/5 的 Host 侧协议（`recent_notes`、`since_rev`、`gate_decision` 回流、精简 schema）在真实进程中生效；本轮以单测 + 请求契约拦截验证。
 - 自动化规则「失败或阻塞」预设保存为两条规则（核心评估器不支持 `||`），UI 会在表单内提示。
+
+## 11. 拖拽抖动修复（auto-pan 边缘带）
+
+- 现象：在 400–650px 侧栏中抓取画布顶部的分组框，整块画布会平移/抖动一下。
+- 根因：React Flow 在拖拽节点 / 框选 / 连线时，只要指针进入画布内侧 40px 边缘带就会自动平移；分组框标题通常距画布顶部 20–35px，指针一按下即落在带内，视口在尚未移动鼠标时就开始平移（实测 `translate(-36px,-49px)` → `-43.375px`，约 5.6px 的抖动）。
+- 修复：`packages/web-ui/src/flow-props.ts` 统一关闭 `autoPanOnNodeDrag` / `autoPanOnSelection` / `autoPanOnConnect`，保留 `Space`+拖拽、中键平移、缩略图与底坞平移。
+- 验证：`tests/e2e/drag-stability.mjs`（CDP）把分组框对齐到距画布顶部 13px 后按住/拖动，断言视口 transform 不变、框仍跟随指针；把 `autoPanOnNodeDrag` 临时改回 `true` 时该检查失败（视口 y 漂移 13px），证明回归有效。`tests/web-ui/stage6-flow-props.test.ts` 守卫 props 接线。

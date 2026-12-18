@@ -77,6 +77,7 @@ import {
   type Rect,
 } from './layout'
 import { findGroupAtPoint, fitGroupRect, resolveCardGroupDrop } from './grouping'
+import { FLOW_AUTO_PAN } from './flow-props'
 import { CANVAS_THEME, EDGE_COLORS, STATUS_COLORS, useThemeMode } from './theme'
 import {
   CanvasIcon,
@@ -2050,6 +2051,7 @@ function FlowInner({ store, state, panel, ghostPreview, proposalPreview, snapsho
         nodes={displayNodes}
         edges={edges}
         nodeTypes={NODE_TYPES}
+        {...FLOW_AUTO_PAN}
         edgeTypes={EDGE_TYPES_MAP}
         onNodesChange={handleNodesChange}
         onEdgesChange={handleEdgesChange}

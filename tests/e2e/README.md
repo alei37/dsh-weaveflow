@@ -12,6 +12,7 @@ headless Chrome (raw CDP, no Playwright).
 | `tests/e2e/lib/dsh.mjs` | Locate the running `dsh web` process, exchange launch token → cookie, RPC + plugin API client, SSE reader, boot-graph/profile/build-inspection helpers |
 | `tests/e2e/lib/cdp.mjs` | Minimal Chrome DevTools Protocol driver over Node's built-in `WebSocket` (launch headless Chrome, navigate, evaluate, wait, cookies, console/exceptions) |
 | `tests/e2e/last-run.json` | Machine-readable result of the most recent full run (written with `--report`; gitignored, contains local paths) |
+| `tests/e2e/drag-stability.mjs` | Focused regression: drags a group frame aligned inside React Flow's 40px auto-pan band and asserts the viewport never moves (`node tests/e2e/drag-stability.mjs --url=http://127.0.0.1:3080`) |
 
 ## Run
 
