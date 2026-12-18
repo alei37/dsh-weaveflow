@@ -7,6 +7,7 @@ export * from './permissions';
 export * from './tickets';
 export * from './layout-check';
 export * from './canvas-export';
+export * from './automation';
 export * from './briefing';
 export * from './node-context';
 export * from './store';

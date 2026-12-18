@@ -87,6 +87,7 @@ import {
   isNodeStatus,
   assetUrl,
 } from './protocol';
+import { planAutomation, type AutomationNodeView } from './automation';
 import {
   appendDirective,
   appendNoteJsonl,
@@ -311,6 +312,10 @@ interface VirtualContext {
   touchedEdgeIds: Set<string>;
   touchedGroupIds: Set<string>;
   touchedStickyIds: Set<string>;
+  /** Session notifications queued by ops (flushed after the commit). */
+  notifications: { sessionId: string; text: string }[];
+  /** Nodes re-opened to `ready` by a rejected gate (reported in effects). */
+  reopenedLoopBack: string[];
 }
 
 class OpError extends Error {
@@ -439,47 +444,6 @@ function isTicketEditable(target: TicketTarget): boolean {
 
 function nodeStatusOf(node: { parsed: ParsedNode | null } | null | undefined): NodeStatus {
   return node?.parsed?.status ?? 'pending';
-}
-
-function evaluateStatusExpr(expr: string, status: NodeStatus): boolean {
-  const terms = expr.split('&&');
-  if (terms.length === 0) return false;
-  for (const rawTerm of terms) {
-    const term = rawTerm.trim();
-    const match = /^status\s*(==|!=)\s*(['"]?)([A-Za-z_]+)\2$/.exec(term);
-    if (!match) return false;
-    if (match[1] === '==') {
-      if (status !== match[3]) return false;
-    } else if (status === match[3]) {
-      return false;
-    }
-  }
-  return true;
-}
-
-function evaluateEdgeCondition(
-  condition: string,
-  fromId: string,
-  toId: string,
-  statusOf: (nodeId: string) => NodeStatus | null,
-): boolean {
-  const text = condition.trim();
-  if (text === '') return true;
-  const terms = text.split('&&');
-  for (const rawTerm of terms) {
-    const term = rawTerm.trim();
-    const match = /^(?:(?:from|source)\.status|node\.([A-Za-z0-9_\u4e00-\u9fff.-]+)\.status|status)\s*(==|!=)\s*(['"]?)([A-Za-z_]+)\3$/.exec(term);
-    if (!match) return false;
-    const targetId = match[1] ?? (term.startsWith('to.') ? toId : fromId);
-    const value = statusOf(targetId);
-    if (value === null) return false;
-    if (match[2] === '==') {
-      if (value !== match[4]) return false;
-    } else if (value === match[4]) {
-      return false;
-    }
-  }
-  return true;
 }
 
 export class WorkspaceStore {
@@ -1712,139 +1676,91 @@ export class WorkspaceStore {
     }
   }
 
-  private gateNotifyTargets(state: BoardState, graphNode: GraphNode): string[] {
-    const targets = new Set<string>();
-    const owner = state.nodes.get(graphNode.id)?.parsed?.owner_session;
-    if (owner) targets.add(owner);
-    const gateMode = typeof graphNode.gate_mode === 'string' && graphNode.gate_mode ? graphNode.gate_mode : 'human';
-    if (gateMode.startsWith('role:')) {
-      const role = gateMode.slice('role:'.length);
-      for (const [sessionId, binding] of Object.entries(state.acl.sessions)) {
-        if ((binding.roles ?? []).includes(role)) targets.add(sessionId);
+  /**
+   * Reject hand-off: re-open `loop_back` targets of a rejected gate.
+   *
+   * Only targets that exist, can be rewritten (internal `.md`), parse cleanly
+   * and are not frozen (node or group) are touched. Re-opened nodes go back to
+   * `ready` with the reject reason as `next_action` plus a directive that keeps
+   * the human's words in the node body; their owner sessions are queued for a
+   * notification that is delivered after the commit.
+   */
+  private reopenLoopBackTargets(
+    ctx: VirtualContext,
+    gate: GraphNode,
+    reason: string,
+    actorLabel: string,
+  ): string[] {
+    const reopened: string[] = [];
+    const notified = new Set<string>();
+    const gateTitle = gate.title || gate.id;
+    for (const edge of ctx.graph.edges) {
+      if (edge.from !== gate.id || edge.edge_type !== 'loop_back') continue;
+      if (edge.to === gate.id) continue;
+      if (reopened.includes(edge.to)) continue;
+      const graphNode = ctx.graph.nodes.find((node) => node.id === edge.to);
+      if (!graphNode) continue;
+      const runtime = this.virtualRuntime(ctx, edge.to);
+      if (!runtime.exists || runtime.raw === null || !runtime.parsed) continue;
+      // Externally linked Markdown is never rewritten, and a degraded node must
+      // be fixed by the human before automation may touch it.
+      if (!runtime.internal || runtime.parsed.degraded) continue;
+      if (this.effectiveFrozen(ctx.layout, edge.to)) continue;
+      let next = patchFrontMatter(runtime.raw, { status: 'ready', next_action: reason });
+      next = appendDirective(next, `审批驳回返工：${reason}`, actorLabel);
+      this.setVirtualRaw(ctx, edge.to, next);
+      reopened.push(edge.to);
+      ctx.changes.push(`审批门 ${gate.id} 驳回，回退节点 ${edge.to} 重新就绪`);
+      const owner = typeof runtime.parsed.owner_session === 'string' ? runtime.parsed.owner_session.trim() : '';
+      if (owner && !notified.has(owner)) {
+        notified.add(owner);
+        const targetTitle = graphNode.title || runtime.parsed.title || edge.to;
+        ctx.notifications.push({
+          sessionId: owner,
+          text: `[协作画布] 画板「${ctx.boardTitle}」审批门「${gateTitle}」（${gate.id}）被驳回：${reason}。回退节点「${targetTitle}」（${edge.to}）已重新就绪，请按意见返工后重新提交。`,
+        });
       }
     }
-    if (targets.size === 0) {
-      // Fall back to sessions bound to the pipeline_controller role.
-      for (const [sessionId, binding] of Object.entries(state.acl.sessions)) {
-        if ((binding.roles ?? []).includes('pipeline_controller')) targets.add(sessionId);
-      }
-    }
-    return [...targets];
+    return reopened;
   }
 
   private async runAutomation(state: BoardState): Promise<{ advanced: string[]; rules: PatchEffects['rules'] }> {
-    const effects: PatchEffects['rules'] = [];
-    const advanced: string[] = [];
-    if (state.graph.paused === true || state.graphError) return { advanced, rules: effects };
-    if (!state.dirExists) return { advanced, rules: effects };
-    const autoMode = state.graph.automation?.auto_advance !== false;
-    const statuses = new Map<string, NodeStatus>();
-    for (const graphNode of state.graph.nodes) {
-      statuses.set(graphNode.id, nodeStatusOf(state.nodes.get(graphNode.id)));
-    }
-    const statusOf = (id: string): NodeStatus | null => statuses.get(id) ?? null;
-    const writes = new Map<string, string | null>();
-    const notifications: { sessionId: string; text: string }[] = [];
-
-    // ---- rules ----
-    const activeKeys = new Set<string>();
-    const rules = state.graph.automation?.rules ?? [];
-    for (const rule of rules) {
-      if (rule.enabled === false) continue;
-      if (!rule.on || rule.notify.length === 0) continue;
-      for (const graphNode of state.graph.nodes) {
-        const status = statuses.get(graphNode.id) ?? 'pending';
-        if (!evaluateStatusExpr(rule.on, status)) continue;
-        const key = `${rule.on}|${graphNode.id}|${status}`;
-        activeKeys.add(key);
-        if (state.automationState.notified[key]) continue;
-        const title = graphNode.title || state.nodes.get(graphNode.id)?.parsed?.title || graphNode.id;
-        for (const sessionId of rule.notify) {
-          const message = `[协作画布] 画板「${state.boardTitle}」节点「${title}」（${graphNode.id}）状态为 ${status}，命中规则 ${rule.on}。`;
-          notifications.push({ sessionId, text: message });
-          effects.push({ rule: rule.on, session: sessionId, node_id: graphNode.id, status });
-        }
-      }
-    }
-    const previousKeys = Object.keys(state.automationState.notified);
-    let automationChanged = previousKeys.length !== activeKeys.size || previousKeys.some((key) => !activeKeys.has(key));
-
-    // ---- readiness ----
-    if (autoMode) {
-      for (const graphNode of state.graph.nodes) {
-        const node = state.nodes.get(graphNode.id);
-        if (!node || !node.exists || !node.raw || !node.parsed) continue;
-        // Externally linked Markdown files are never rewritten by automation.
-        if (!node.internal) continue;
-        // Never rewrite a file whose front matter failed to parse: the human
-        // must fix it first (it would mask the error and destroy raw text).
-        if (node.parsed.degraded) continue;
-        if (node.parsed.status !== 'pending') continue;
-        const frozen = this.effectiveFrozen(state.layout, graphNode.id);
-        if (frozen) continue;
-        const incoming = state.graph.edges.filter((edge) => edge.to === graphNode.id && edge.edge_type !== 'loop_back');
-        const satisfied = incoming.every((edge) => {
-          const fromStatus = statusOf(edge.from);
-          if (fromStatus !== 'done') return false;
-          if (edge.edge_type === 'conditional' || edge.condition) {
-            return evaluateEdgeCondition(edge.condition ?? '', edge.from, graphNode.id, statusOf);
-          }
-          return true;
-        });
-        if (!satisfied) continue;
-        const kind = graphNode.kind ?? 'step';
-        const targetStatus: NodeStatus = kind === 'gate' ? 'waiting_review' : 'ready';
-        let nextRaw: string;
-        try {
-          nextRaw = patchFrontMatter(node.raw, { status: targetStatus });
-        } catch (error) {
-          this.log.warn?.('[weaveflow] readiness patch failed', graphNode.id, error);
-          continue;
-        }
-        writes.set(node.sourceRel, nextRaw);
-        advanced.push(graphNode.id);
-        const title = graphNode.title || node.parsed.title || graphNode.id;
-        if (targetStatus === 'ready') {
-          const owner = node.parsed.owner_session;
-          if (owner) {
-            notifications.push({
-              sessionId: owner,
-              text: `[协作画布] 画板「${state.boardTitle}」节点「${title}」（${graphNode.id}）已就绪，可以开始执行。`,
-            });
-          }
-        } else {
-          for (const sessionId of this.gateNotifyTargets(state, graphNode)) {
-            notifications.push({
-              sessionId,
-              text: `[协作画布] 画板「${state.boardTitle}」审批门「${title}」（${graphNode.id}）等待审批。`,
-            });
-          }
-        }
-      }
-    }
-
-    if (writes.size > 0) {
-      await this.commitWrites(state, writes, {
+    // The rules / readiness / routing logic lives in the pure `automation.ts`
+    // planner; this method only applies its writes and delivers notifications.
+    const plan = planAutomation({
+      graph: state.graph,
+      layout: state.layout,
+      acl: state.acl,
+      boardTitle: state.boardTitle,
+      dirExists: state.dirExists,
+      graphBroken: Boolean(state.graphError),
+      notified: state.automationState.notified,
+      now: this.nowIso(),
+      nodes: state.nodes as unknown as Map<string, AutomationNodeView>,
+      isFrozen: (nodeId) => this.effectiveFrozen(state.layout, nodeId),
+    });
+    if (plan.writes.size > 0) {
+      await this.commitWrites(state, plan.writes, {
         source: 'automation',
         actor: { kind: 'system', name: 'automation' },
         ops: [],
-        changes: advanced.map((id) => `auto:${id}`),
+        changes: plan.advanced.map((id) => `auto:${id}`),
         pushUndo: false,
         clearRedo: false,
       });
     }
-    if (automationChanged) {
-      state.automationState = { notified: Object.fromEntries([...activeKeys].map((key) => [key, this.nowIso()])) };
+    if (plan.notifiedChanged) {
+      state.automationState = { notified: plan.notified };
       try {
         await this.writeAtomic(state.automationRel, JSON.stringify({ notified: state.automationState.notified }, null, 2) + '\n', { echo: true });
       } catch (error) {
         this.log.warn?.('[weaveflow] 保存 automation 状态失败', error);
       }
     }
-    for (const item of notifications) {
+    for (const item of plan.notifications) {
       await this.notify(item.sessionId, item.text);
     }
-    return { advanced, rules: effects };
+    return { advanced: plan.advanced, rules: plan.rules };
   }
 
   // -------------------------------------------------------------------------
@@ -2028,6 +1944,8 @@ export class WorkspaceStore {
       touchedEdgeIds: new Set(),
       touchedGroupIds: new Set(),
       touchedStickyIds: new Set(),
+      notifications: [],
+      reopenedLoopBack: [],
     };
   }
 
@@ -2810,14 +2728,21 @@ export class WorkspaceStore {
           throw new OpError('FORBIDDEN', '人工审批门只能由人类放行或驳回');
         }
         const raw = this.ensureFrontMatterRaw(ctx, nodeId);
-        const node = this.virtualRuntime(ctx, nodeId);
-        const status: NodeStatus = op.decision === 'approve' ? 'done' : 'blocked';
-        let next = patchFrontMatter(raw, { status });
+        this.virtualRuntime(ctx, nodeId);
         const comment = typeof op.comment === 'string' ? op.comment.trim() : '';
+        const rejected = op.decision === 'reject';
+        const rejectReason = comment || '审批被驳回，请按评审意见返工后重新提交';
+        const status: NodeStatus = op.decision === 'approve' ? 'done' : 'blocked';
+        // A rejection is a real hand-off: record why on the gate itself so the
+        // card reason bar, drawer and briefing all show the same reason.
+        let next = patchFrontMatter(raw, rejected ? { status, blocker_reason: rejectReason } : { status });
         const label = op.decision === 'approve' ? '审批通过' : '审批驳回';
         next = appendDirective(next, comment ? `${label}：${comment}` : label, actorLabel);
         this.setVirtualRaw(ctx, nodeId, next);
         ctx.changes.push(`节点 ${nodeId} ${label}`);
+        if (rejected && op.reopen_loop_back !== false) {
+          ctx.reopenedLoopBack = this.reopenLoopBackTargets(ctx, graphNode, rejectReason, actorLabel);
+        }
         break;
       }
       case 'relink_source': {
@@ -3773,6 +3698,14 @@ export class WorkspaceStore {
       if (committed.changed) {
         const auto = await this.runAutomation(state);
         effects = { ...auto };
+      }
+      if (ctx.reopenedLoopBack.length > 0) {
+        effects = { ...effects, reopened_loop_back: [...ctx.reopenedLoopBack] };
+      }
+      // Op-level notifications (e.g. a rejected gate waking its loop_back owner)
+      // are delivered only after the write succeeded.
+      for (const item of ctx.notifications) {
+        await this.notify(item.sessionId, item.text);
       }
       if (outOfScope.length > 0) this.emit(bid, 'proposal');
       return {

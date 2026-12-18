@@ -226,7 +226,7 @@ describe('Stage 3 briefing: pure renderer', () => {
       total: 0,
     }));
     const text = renderWorkspaceBriefing(makeInput(summaries, { other_boards: others }));
-    expect(text).toContain('- …等 16 个待人工审批节点');
+    expect(text).toContain('- …等 16 个待评审/待审批节点');
     expect(text).toContain('- …等 16 个进行中节点');
     expect(text).toContain('- …等 16 个阻塞/失败节点');
     expect(text).toContain('- …等 16 个就绪节点');

@@ -650,7 +650,18 @@ export type CanvasOp =
   | { op: 'detach_artifact'; node_id: string; output_id: string }
   | { op: 'pin_artifact'; node_id: string; output_id: string }
   | { op: 'append_directive'; node_id: string; text: string }
-  | { op: 'gate_decision'; node_id: string; decision: 'approve' | 'reject'; comment?: string }
+  | {
+      op: 'gate_decision';
+      node_id: string;
+      decision: 'approve' | 'reject';
+      comment?: string;
+      /**
+       * Reject only: re-open `loop_back` targets (default `true`). When a target
+       * node is not frozen and parses cleanly, it goes back to `ready`, receives
+       * the reject reason as `next_action`, and its owner session is notified.
+       */
+      reopen_loop_back?: boolean;
+    }
   | { op: 'relink_source'; node_id: string; source: string };
 
 export interface PatchActor {
@@ -678,6 +689,8 @@ export interface PatchEffects {
   advanced?: string[];
   rules?: { rule: string; session: string; node_id?: string; status?: string }[];
   preview_id?: string;
+  /** Nodes re-opened to `ready` by a rejected gate's `loop_back` edges. */
+  reopened_loop_back?: string[];
 }
 
 export interface PatchResult {

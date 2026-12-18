@@ -6,6 +6,7 @@
  * `renderWorkspaceBriefing`. No filesystem or DSH access happens here, which
  * keeps the layout deterministic and easy to test.
  */
+import { kindLabel } from './protocol';
 import type { BoardMeta, GroupLayout, NodeStatus, NodeSummary } from './protocol';
 
 export type BriefingStatusCounts = Record<NodeStatus, number>;
@@ -104,15 +105,20 @@ function renderActiveBoard(meta: BoardMeta, state: BriefingBoardState): string[]
 
   const summaries = state.summaries;
 
-  const approvals = summaries.filter((node) => node.status === 'waiting_review' && node.kind === 'gate');
+  // Every `waiting_review` node needs a human: gates get approve/reject, while
+  // ordinary step/artifact nodes need a review. This set matches the header
+  // counter and `canvas_read(view="briefing")`'s `waiting_review` array.
+  const approvals = summaries.filter((node) => node.status === 'waiting_review');
   lines.push('## 待人工审批', '');
   if (approvals.length === 0) {
     lines.push('（暂无）');
   } else {
     for (const node of approvals.slice(0, MAX_SECTION_ITEMS)) {
+      const reviewLabel =
+        node.kind === 'gate' ? `审批门：${briefingText(node.gate_mode ?? 'human')}` : `节点待评审（${kindLabel(node.kind)}）`;
       const parts = [
         `- ${briefingText(node.title)}（${node.id}）`,
-        `审批门：${briefingText(node.gate_mode ?? 'human')}`,
+        reviewLabel,
         `来源：\`${node.source}\``,
       ];
       if (node.blocker_reason) parts.push(`阻塞原因：${briefingText(node.blocker_reason)}`);
@@ -120,7 +126,7 @@ function renderActiveBoard(meta: BoardMeta, state: BriefingBoardState): string[]
       if (node.summary) parts.push(`摘要：${briefingText(node.summary)}`);
       lines.push(parts.join(' · '));
     }
-    if (approvals.length > MAX_SECTION_ITEMS) lines.push(`- …等 ${approvals.length} 个待人工审批节点`);
+    if (approvals.length > MAX_SECTION_ITEMS) lines.push(`- …等 ${approvals.length} 个待评审/待审批节点`);
   }
   lines.push('');
 
