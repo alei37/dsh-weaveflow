@@ -50,6 +50,27 @@ async function readBriefing(): Promise<string> {
   throw new Error(`BRIEFING.md was not written: ${file}`);
 }
 
+/**
+ * BRIEFING.md is refreshed asynchronously after a patch (the store debounces
+ * the write), so a direct read can observe the previous revision on a slow CI
+ * runner. Poll until the expected briefing state shows up.
+ */
+async function waitForBriefing(check: (text: string) => boolean, timeoutMs = 5000): Promise<string> {
+  const file = path.join(ws.root, BRIEFING_REL);
+  const deadline = Date.now() + timeoutMs;
+  let last = '';
+  while (Date.now() < deadline) {
+    try {
+      last = await fsp.readFile(file, 'utf8');
+      if (check(last)) return last;
+    } catch {
+      /* not written yet */
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  return last;
+}
+
 async function boardSnapshot(): Promise<any> {
   const response = await host.request('GET', '/board', {
     workspace: ws.canonicalRoot,
@@ -105,7 +126,7 @@ describe('Stage 5: waiting_review visibility across surfaces', () => {
     expect(briefing.ok).toBe(true);
     expect(briefing.waiting_review.map((node: any) => node.id).sort()).toEqual(['gate1', 'gate2', 'step_review']);
 
-    const text = await readBriefing();
+    const text = await waitForBriefing((value) => value.includes('图表待评审（step_review）'));
     const section = text.slice(text.indexOf('## 待人工审批'), text.indexOf('## 进行中'));
     expect(section).toContain('验收门（gate1）');
     expect(section).toContain('审批门：human');
@@ -149,7 +170,10 @@ describe('Stage 5: waiting_review visibility across surfaces', () => {
 
     const briefing = await briefingTool();
     expect(briefing.waiting_review.map((node: any) => node.id).sort()).toEqual(['gate1', 'gate2']);
-    const text = await readBriefing();
+    const text = await waitForBriefing((value) => {
+      const approval = value.slice(value.indexOf('## 待人工审批'), value.indexOf('## 进行中'));
+      return value.includes('## 待人工审批') && !approval.includes('图表待评审');
+    });
     const section = text.slice(text.indexOf('## 待人工审批'), text.indexOf('## 进行中'));
     expect(section).not.toContain('图表待评审');
     const attention = buildAttentionSummary(await boardSnapshot());
