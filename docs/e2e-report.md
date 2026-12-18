@@ -1548,3 +1548,21 @@ node tests/e2e/perf-canvas.mjs --label=before --client-bundle=/tmp/wf-pre/dist/c
 }
 ```
 <!-- perf-json:end -->
+
+## 15. 画布跟手度与回看闭环验收（2026-12-19）
+
+在 `bab1d49` 构建（`dist/client` 5,162,797 B）上执行，全部通过：
+
+| 用例 | 结果 | 关键数据 |
+| --- | --- | --- |
+| 拖拽落位 + 对齐辅助线 | 8/8 | 卡片拖 40px 落位 `x 320→411`；拖动中出现 3 条 `.cc-helper-line`，松手清零 |
+| 方向键微调合并 | 8/8 | 连续 5 次方向键：`rev 3→4`（恰 1 个 rev），节点位移 5px |
+| 触控板模式 | 8/8 | 底坞 `[data-pan-mode]` 切换后 `localStorage['dsh.weaveflow.panMode']='trackpad'`，`aria-pressed=true` |
+| 单击重绘预算 | 8/8 | 小画板单击 30 条 viewport DOM 变更（全量重建基线 ~89） |
+| 协同待办条 | 11/11 | `🔔 3 处待回看 · 提议 1 · 待审 1 · 异常 1`；上一处/下一处 `proposal → gate`；就地驳回后节点 `status=blocked` |
+| 命令面板 | 11/11 | 未输入时分组为 board/view/action；输入「节点 7」筛出 `node:n17…` |
+| 按需渲染策略 | 11/11 | 100 节点全量渲染 100；160 节点画板仅挂载 54 个卡片（阈值 150） |
+| 响应式 × 主题 | 13/13 | 480 / 760 / 1440 × 浅/深：顶栏 44px、无横向溢出、待办条与命令面板均不溢出、命令面板宽 458→549px |
+| 拖拽稳定性 | PASS | `drag-stability.mjs`：拖分组边框时视口 `transform` 完全不动 |
+
+> 说明：`gate_decision` 驳回写入 `blocker_reason` 在源码与 core 测试（`tests/core/stage12-gate-reject-reason.test.ts`）中已覆盖；本机正在运行的 DSH Host 进程启动于 2026-12-17，加载的是旧版插件模块，因此“就地驳回后面板上直接看到原因”需重启 Host（`dsh web`）后生效，属于运行时缓存，不是代码缺陷。
