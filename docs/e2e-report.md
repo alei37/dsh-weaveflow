@@ -251,7 +251,10 @@ node tests/e2e/perf-bench.mjs
 | `pnpm build` | 通过：Host 4.05 MiB、Client 4.82 MiB（5,056,242 B）、`styles.ts` 278 KiB（10 个 CSS 模块） |
 | `scripts/verify.mjs` | **46/46 checks passed** |
 
-### 10.2 浏览器验收（480px 侧栏，浅色主题，35/35 断言通过）
+### 10.2 浏览器验收（480 / 760 / 1440px × 浅/深色，各 35/35 断言通过）
+
+同一套 35 条断言在 4 种组合下全部通过：480·浅、480·深、760·深、1440·深（宽屏与浅色另用于卡片/浮层几何核对）；
+以下为其中要点，覆盖窄栏单行顶栏、浮层/弹层不越界、清单行内操作与建板提示词的可读性。
 
 - 当前前沿：⋯ 菜单「筛选」出现 `当前前沿`（计数 4）；激活后 done 节点与 `accept→impl` 回退边变暗，ready/running/待评审/阻塞节点及其直接上游边保持高亮；「需我处理」浮层第三个动作「聚焦当前前沿」可一键切换并关闭浮层。
 - 待评审口径：浮层同时列出 `审批门：人工审批`（gate）与 `节点待评审（结果图）`（非 gate 的 `waiting_review`），与 `BRIEFING.md`、`canvas_read(briefing)` 一致。
@@ -264,7 +267,8 @@ node tests/e2e/perf-bench.mjs
 
 ### 10.3 截图（本地证据，未纳入 Git）
 
-`/home/ljl/dsh/forfun/weaveflow-previews/stage5-{cards-1440,cards-480,frontier-480,attention-480,gate-reject-480,list-480,automation-480,ai-board-480}-light.png`
+`/home/ljl/dsh/forfun/weaveflow-previews/stage5-{cards,frontier,attention,gate-reject,list,automation,ai-board}-{480,760,1440}-{light,dark}.png`
+（如 `stage5-cards-1440-light.png`、`stage5-frontier-480-dark.png`、`stage5-list-480-dark.png`）。
 
 ### 10.4 已知限制
 
