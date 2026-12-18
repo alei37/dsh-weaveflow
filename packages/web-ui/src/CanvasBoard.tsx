@@ -2046,7 +2046,8 @@ function FlowInner({
   const miniMapColor = useCallback(
     (node: Node) => {
       if (node.type === 'group') return theme === 'dark' ? 'rgba(126, 142, 176, 0.22)' : 'rgba(120, 134, 160, 0.22)'
-      if (node.type === 'sticky') return theme === 'dark' ? '#9c7c45' : '#d8b25e'
+      // Matches the dark paper tone (deep tint + warm ink) instead of the old muddy brown.
+      if (node.type === 'sticky') return theme === 'dark' ? '#c9a45e' : '#d8b25e'
       if (node.type === 'ghost') return '#9b83ff'
       const data = node.data as unknown as CardNodeData
       if (data.node?.degraded || !data.node?.source_exists) return '#e2a63f'

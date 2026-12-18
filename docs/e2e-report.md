@@ -312,3 +312,16 @@ node tests/e2e/perf-bench.mjs
 
 - 已在真实 profile 中确认插件条目仍为 enabled；但**不改动用户正在使用的 `dsh web` 进程**，Stage A 的 Host 侧新路由/工具 schema 需下次重启 `dsh web` 后在该进程生效（本轮用隔离实例验证，避免中断用户会话）。
 - 「未读」ledger 按面板实例保存并写同一 `localStorage`；同一会话同时挂载侧栏 tab 与 session header 时，两者实时联动要等重挂载。
+
+## 13. 深色模式专项（低眩光分层）
+
+- **构建**：`node scripts/build-styles.mjs` → `styles.ts` 289.8 KB / 12 模块；`tsc` 通过；`pnpm test` **53 文件 / 818 测试**；`pnpm build` Host 4.07 MiB、Client 4.86 MiB；`scripts/verify.mjs` 46/46。
+- **单测**：`tests/web-ui/stage8-dark-theme.test.ts`（11）锁定五阶亮度递增、`text-3` ≥5.5:1、白字/危险实心 ≥4.8:1、四色便签深色对比度 ≥9:1、旧深色便签覆盖已删除、连线标签/分组/淡化/封面/类型色 token 与宿主按钮回退。
+- **浏览器（CDP，真实侧栏 480/760/1440 × 浅/深，13/13）**：
+  - 实测亮度阶梯 `L0 0.0051 < L2 0.0136 < L3 0.0186`；
+  - 深色便签解析为 `rgb(43,36,20) / (19,41,32) / (46,24,34) / (21,36,58)`，字色为对应的柔和亮色；
+  - 危险按钮为 `rgb(204,61,72)` + 白字；连线标签使用 `rgba(255,255,255,0.13)` 轮廓与 L3 底；
+  - 分组着染 `0.07`（浅色 `0.04`）、边框混合 28%；筛选淡化实测 `0.32`（9 节点 / 1 边）；
+  - 透明 SVG 封面在深色下垫 `rgb(233,237,244)` 浅底并 `brightness(0.94)`，浅色保持 `rgb(241,243,247)`；
+  - 三种宽度顶栏均 44px 单行、0 横向溢出，菜单层清晰可辨；全程 0 console error。
+- **截图**：`/home/ljl/dsh/forfun/weaveflow-previews/stage8-dark-{480,760,1440}-{light,dark}.png`、`stage8-dark-stickies-1440.png`、`stage8-dark-focus-1440.png`。

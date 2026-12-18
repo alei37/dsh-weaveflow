@@ -172,10 +172,12 @@ export const CANVAS_THEME = {
     minimapStroke: '#d7ddea',
   },
   dark: {
-    dots: '#222937',
-    bg: '#0c0f15',
-    minimapBg: '#151a22',
-    minimapMask: 'rgba(12, 15, 21, 0.72)',
-    minimapStroke: '#222937',
+    /* L0 canvas: one step below the L1 frame (#10151e); dots stay legible
+       without competing with cards. */
+    dots: '#222a38',
+    bg: '#0c1017',
+    minimapBg: '#121822',
+    minimapMask: 'rgba(12, 16, 23, 0.72)',
+    minimapStroke: '#222a38',
   },
 } as const
