@@ -55,7 +55,7 @@ async function readBriefing(): Promise<string> {
  * the write), so a direct read can observe the previous revision on a slow CI
  * runner. Poll until the expected briefing state shows up.
  */
-async function waitForBriefing(check: (text: string) => boolean, timeoutMs = 5000): Promise<string> {
+async function waitForBriefing(check: (text: string) => boolean, timeoutMs = 10000): Promise<string> {
   const file = path.join(ws.root, BRIEFING_REL);
   const deadline = Date.now() + timeoutMs;
   let last = '';
@@ -68,7 +68,9 @@ async function waitForBriefing(check: (text: string) => boolean, timeoutMs = 500
     }
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
-  return last;
+  throw new Error(
+    `BRIEFING.md did not reach the expected state within ${timeoutMs}ms (last ${last.length} chars):\n${last.slice(0, 800)}`,
+  );
 }
 
 async function boardSnapshot(): Promise<any> {
