@@ -3,7 +3,7 @@ import type { BoardSnapshot } from '@dsh-weaveflow/core/protocol'
 import { applyOptimistic } from '../../packages/web-ui/src/optimistic'
 import { nudgeLocalNodes, nudgeOps, resolveNudgeBoard } from '../../packages/web-ui/src/useCanvasKeyboard'
 import { getPanMode, setPanMode, subscribePanMode, togglePanMode } from '../../packages/web-ui/src/canvas-prefs'
-import { reconnectPatch } from '../../packages/web-ui/src/flow'
+import { reconnectPatch, visitedNodeId } from '../../packages/web-ui/src/flow'
 
 function snapshot(): BoardSnapshot {
   return {
@@ -162,5 +162,18 @@ describe('nudge board capture (audit R2)', () => {
     expect(resolveNudgeBoard('', 'board-2')).toBe('board-2')
     expect(resolveNudgeBoard(null, null)).toBeNull()
     expect(resolveNudgeBoard('', undefined)).toBeNull()
+  })
+})
+
+
+describe('visitedNodeId (audit R3)', () => {
+  it('only a single card selection counts as visited', () => {
+    expect(visitedNodeId(['n:a'])).toBe('a')
+    expect(visitedNodeId(['g:g1'])).toBeNull()
+    expect(visitedNodeId(['s:s1'])).toBeNull()
+    expect(visitedNodeId([])).toBeNull()
+    expect(visitedNodeId(['n:a', 'n:b'])).toBeNull()
+    expect(visitedNodeId(['ghost:a'])).toBeNull()
+    expect(visitedNodeId(['a'])).toBeNull()
   })
 })

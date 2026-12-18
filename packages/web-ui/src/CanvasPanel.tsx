@@ -392,6 +392,15 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
     saveRecentChanges(recentChanges)
   }, [recentChanges])
 
+  /** Selecting a single card counts as looking at it: clear that node's marker. */
+  const markNodeVisited = useCallback(
+    (nodeId: string) => {
+      if (!activeBoardKey) return
+      setRecentChanges((current) => markNodesRead(current, activeBoardKey, [nodeId]))
+    },
+    [activeBoardKey],
+  )
+
   // Opening a node's drawer counts as looking at it: clear that node's marker.
   useEffect(() => {
     if (!drawerNodeId || !activeBoardKey) return
@@ -1611,6 +1620,7 @@ export function CanvasPanel({ sessionId, boardId }: CanvasPanelProps) {
                   filterMatch={filterMatch}
                   unreadNodeIds={unreadIdSet}
                   unreadLabels={unreadLabels}
+                  onNodeVisited={markNodeVisited}
                 />
               </React.Suspense>
             )}

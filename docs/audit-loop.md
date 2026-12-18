@@ -54,3 +54,29 @@
 4. P2：`CanvasBoard.tsx`/`CanvasPanel.tsx`/`store.ts`/`app.css` 偏大，只在顺手时小拆。
 5. P2：窄侧栏下命令面板与回看条同时打开会互相遮挡。
 6. P2：`useNudgeQueue` 的「冻结快照」可在极端场景下用旧 rev 覆盖期间的外部改动；当前 CAS 会以 CONFLICT 拒绝（安全），可考虑改为 delta 语义。
+
+## Round 3 — 「看一眼」不消未读（P1，已修复）
+
+**证据（修复前）**
+- 未读标记只在两处清除：打开抽屉（`CanvasPanel.tsx:395-399`）与点击回看条未读行（`:799-801`）；
+  单击卡片只走 `handleSelectionChange`（`CanvasBoard.tsx:948-963`），**不通知面板**。
+- CDP 实测（`/tmp/weaveflow-unread-ws`，外部 patch 产生未读后单击卡片）：`data-unread` 仍为 `1`、回看条继续显示「未读 1」；只有双击打开抽屉才清零。常见操作「点一下看看」无法消费未读，回看条会持续报噪音。
+
+**修复**
+- `packages/web-ui/src/flow.ts`：新增纯函数 `visitedNodeId(rfIds)`——只有「单个卡片」选中才算看过（多选/分组/便签/ghost 返回 null）。
+- `packages/web-ui/src/CanvasBoard.tsx`：`handleSelectionChange` 命中单卡片时调用 `onNodeVisitedRef`（新增 `CanvasBoardProps.onNodeVisited`）。
+- `packages/web-ui/src/CanvasPanel.tsx`：`markNodeVisited` → `markNodesRead(..., activeBoardKey, [nodeId])`，与打开抽屉同一台账。
+- 测试：`tests/web-ui/stage11-interaction.test.ts` +1（单卡/分组/便签/多选/ghost/裸 id/空 → 仅单卡返回 id）。
+
+**实测**
+- CDP：外部 patch → unread 1 → 单击卡片 → `data-cc-catchup` 消失（未读清零），双击抽屉仍正常打开（4/4 PASS，0 console error）。
+- 回归：`stage10` 8/8、`stage9` 响应式 13/13、`drag-stability` PASS、跨画板微调探针 5/5。
+- 门禁：889 tests / 59 files（+1）、`build` 成功、`verify 46/46`。
+
+**Backlog（更新，优先级不变）**
+1. P1：回看条在 480px 展开约占 90px 画布顶部；建议条目 > 3 或容器 < 640px 时默认折叠。
+2. P2：预览行只打开审阅面板，不聚焦其影响节点。
+3. P2：性能基准 DOM mutation 计数受依赖链暗化影响，改用 Profiler/引用断言更可靠。
+4. P2：`CanvasBoard.tsx`/`CanvasPanel.tsx`/`store.ts`/`app.css` 偏大，顺手再拆。
+5. P2：窄侧栏下命令面板与回看条同时打开会互相遮挡。
+6. P2：`useNudgeQueue` 冻结快照在极端并发下会以 CONFLICT 拒绝（安全），可考虑 delta 语义。

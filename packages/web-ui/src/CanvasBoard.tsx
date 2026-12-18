@@ -57,6 +57,7 @@ import {
   stickyRfId,
   reconnectPatch,
   unwrapId,
+  visitedNodeId,
   type CardNodeData,
 } from './flow'
 import { createFlowDecorator } from './flow-decorate'
@@ -140,6 +141,11 @@ export interface CanvasBoardProps {
   unreadNodeIds?: ReadonlySet<string>
   /** Tooltip text per unread node id (from `formatRecentChange`). */
   unreadLabels?: Readonly<Record<string, string>>
+  /**
+   * A single card was selected (clicked), which counts as "looked at": the
+   * panel clears that node's unread marker so the catch-up bar stops nagging.
+   */
+  onNodeVisited?: (nodeId: string) => void
 }
 
 export interface CanvasFocusTarget {
@@ -447,11 +453,14 @@ function FlowInner({
   filterMatch,
   unreadNodeIds,
   unreadLabels,
+  onNodeVisited,
 }: FlowInnerProps) {
   const rf = useReactFlow()
   const panMode = useSyncExternalStore(subscribePanMode, getPanMode, getPanMode)
   const theme = useThemeMode()
   const palette = CANVAS_THEME[theme]
+  const onNodeVisitedRef = useRef(onNodeVisited)
+  onNodeVisitedRef.current = onNodeVisited
 
   /* ------------------------- deferred sync state ------------------------ */
 
@@ -949,6 +958,8 @@ function FlowInner({
     const nodeIds = params.nodes.filter((n) => !n.id.startsWith('ghost:')).map((n) => n.id)
     const edgeIds = params.edges.map((e) => e.id)
     selectionRef.current = { nodes: new Set(nodeIds), edges: new Set(edgeIds) }
+    const visited = visitedNodeId(nodeIds)
+    if (visited) onNodeVisitedRef.current?.(visited)
     setSelection((prev) => {
       if (
         prev.nodes.length === nodeIds.length &&

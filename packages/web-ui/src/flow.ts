@@ -508,6 +508,13 @@ export function buildFlowElements(snapshot: BoardSnapshot, options: BuildFlowOpt
  * Reconnect an existing edge to new endpoints. Only `from` / `to` change, so
  * the server keeps the original label, edge_type and condition.
  */
+/** The card id a single-card selection "visits" (null for multi/group/sticky). */
+export function visitedNodeId(rfIds: readonly string[]): string | null {
+  if (!Array.isArray(rfIds) || rfIds.length !== 1) return null
+  const unwrapped = unwrapId(rfIds[0])
+  return unwrapped && unwrapped.type === 'node' ? unwrapped.id : null
+}
+
 export function reconnectPatch(
   oldEdge: { id: string; source: string; target: string },
   connection: { source?: string | null; target?: string | null },
